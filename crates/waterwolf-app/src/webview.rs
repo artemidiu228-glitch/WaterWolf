@@ -1,0 +1,751 @@
+//! WebView2 (Chromium) pages hosted as native child windows below egui.
+//!
+//! The eframe wgpu surface presents above child windows through DirectComposition
+//! (`present_above_child_windows`), so all Waterwolf chrome and overlays are
+//! painted above the page while the page itself gets native Chromium input,
+//! rendering and media.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use eframe::egui;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::*;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::{
+    CombineRgn, CreateRectRgn, CreateRectRgnIndirect, DeleteObject, HGDIOBJ, SetWindowRgn,
+    RGN_ERROR, RGN_OR,
+};
+use windows::Win32::System::Com::IStream;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, ShowWindow, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SW_HIDE,
+    SW_SHOWNOACTIVATE,
+};
+use windows::core::{BOOL, Interface, PWSTR};
+use wry::{WebViewBuilder, WebViewBuilderExtWindows as _, WebViewExtWindows as _};
+
+use crate::engine::Action;
+
+pub type WebQueue = Arc<Mutex<Vec<WebEvent>>>;
+
+#[derive(Clone, Debug)]
+pub enum WebEvent {
+    Title(u64, String),
+    Url(u64, String),
+    LoadStarted(u64, String),
+    LoadFinished(u64, String, bool),
+    History(u64, bool, bool),
+    Favicon(u64, Vec<u8>),
+    NewWindow(u64, String),
+    Fullscreen(u64, bool),
+    Status(u64, Option<String>),
+    Focus(u64, bool),
+    Accelerator(u64, Action),
+    FindResult(u64, String),
+}
+
+pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
+    if std::env::var_os("WATERWOLF_DEBUG_WEB").is_some() {
+        eprintln!("[web] {event:?}");
+    }
+    if let Ok(mut list) = queue.lock() {
+        list.push(event);
+    }
+    ctx.request_repaint();
+}
+
+fn debug_js() -> bool {
+    std::env::var_os("WATERWOLF_DEBUG_JS").is_some()
+}
+
+fn pwstr_string(value: PWSTR) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    unsafe { value.to_string().unwrap_or_default() }
+}
+
+fn query_bool(call: impl FnOnce(*mut BOOL) -> windows::core::Result<()>) -> bool {
+    let mut value = BOOL(0);
+    call(&mut value).is_ok() && value.as_bool()
+}
+
+fn source_of(core: &ICoreWebView2) -> String {
+    unsafe {
+        let mut value = PWSTR::null();
+        if core.Source(&mut value).is_ok() {
+            let text = pwstr_string(value);
+            windows::Win32::System::Com::CoTaskMemFree(Some(value.0 as *const c_void));
+            text
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn status_of(core: &ICoreWebView2) -> Option<String> {
+    let Ok(core12) = core.cast::<ICoreWebView2_12>() else {
+        return None;
+    };
+    unsafe {
+        let mut value = PWSTR::null();
+        if core12.StatusBarText(&mut value).is_ok() {
+            let text = pwstr_string(value);
+            windows::Win32::System::Com::CoTaskMemFree(Some(value.0 as *const c_void));
+            if text.is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        } else {
+            None
+        }
+    }
+}
+
+fn key_down(vk: i32) -> bool {
+    unsafe { (GetKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+fn shortcut_action(vk: u32) -> Option<Action> {
+    let ctrl = key_down(VK_CONTROL.0 as i32);
+    let shift = key_down(VK_SHIFT.0 as i32);
+    let alt = key_down(VK_MENU.0 as i32);
+    if ctrl {
+        match vk {
+            0x54 => return Some(if shift { Action::RestoreClosedTab } else { Action::NewTab }),
+            0x57 => return Some(Action::CloseActiveTab),
+            0x46 => return Some(Action::FindOpen),
+            0x44 => return Some(Action::ToggleBookmark),
+            0x48 => return Some(Action::OpenHistory),
+            0x4A => return Some(Action::OpenDownloads),
+            0x4F if shift => return Some(Action::OpenBookmarks),
+            0x4C => return Some(Action::FocusAddressBar),
+            0x52 => return Some(Action::Reload),
+            0x51 => return Some(Action::Quit),
+            0xBB | 0x6B => return Some(Action::ZoomIn),
+            0xBD | 0x6D => return Some(Action::ZoomOut),
+            0x30 | 0x60 => return Some(Action::ZoomReset),
+            0x09 => {
+                return Some(if shift {
+                    Action::PrevTab
+                } else {
+                    Action::NextTab
+                })
+            },
+            0x31 => return Some(Action::ActivateTabIndex(0)),
+            0x32 => return Some(Action::ActivateTabIndex(1)),
+            0x33 => return Some(Action::ActivateTabIndex(2)),
+            0x34 => return Some(Action::ActivateTabIndex(3)),
+            0x35 => return Some(Action::ActivateTabIndex(4)),
+            0x36 => return Some(Action::ActivateTabIndex(5)),
+            0x37 => return Some(Action::ActivateTabIndex(6)),
+            0x38 => return Some(Action::ActivateTabIndex(7)),
+            0x39 => return Some(Action::ActivateTabIndex(9)),
+            _ => {},
+        }
+    }
+    match vk {
+        0x74 => Some(Action::Reload),
+        0x7A => Some(Action::ToggleFullscreen),
+        0x25 if alt => Some(Action::Back),
+        0x27 if alt => Some(Action::Forward),
+        0x44 if alt => Some(Action::FocusAddressBar),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Placement {
+    bounds: RECT,
+    region: Vec<RECT>,
+    takes_input: bool,
+}
+
+fn to_pixels(rect: egui::Rect, ppp: f32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2((rect.min.x * ppp).round(), (rect.min.y * ppp).round()),
+        egui::pos2((rect.max.x * ppp).round(), (rect.max.y * ppp).round()),
+    )
+}
+
+fn to_win32_rect(rect: egui::Rect) -> RECT {
+    RECT {
+        left: rect.min.x as i32,
+        top: rect.min.y as i32,
+        right: rect.max.x as i32,
+        bottom: rect.max.y as i32,
+    }
+}
+
+fn set_window_region(hwnd: HWND, rects: &[RECT]) -> bool {
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_invalid() {
+            return false;
+        }
+        let mut ok = true;
+        for rect in rects {
+            let part = CreateRectRgnIndirect(rect);
+            if part.is_invalid()
+                || CombineRgn(Some(region), Some(region), Some(part), RGN_OR) == RGN_ERROR
+            {
+                ok = false;
+                break;
+            }
+        }
+        if ok && SetWindowRgn(hwnd, Some(region), true) == 0 {
+            ok = false;
+        }
+        if !ok {
+            let _ = DeleteObject(HGDIOBJ(region.0));
+        }
+        ok
+    }
+}
+
+pub struct Page {
+    pub tab_id: u64,
+    pub webview: wry::WebView,
+    pub hwnd: HWND,
+    pub controller: ICoreWebView2Controller,
+    pub core: ICoreWebView2,
+    placement: RefCell<Option<Placement>>,
+    last_outer: RefCell<Option<egui::Rect>>,
+    suspended: Cell<bool>,
+    background: Cell<bool>,
+    pub zoom: Cell<f64>,
+}
+
+impl Page {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        parent: &winit::window::Window,
+        web_context: &mut wry::WebContext,
+        url: &str,
+        tab_id: u64,
+        queue: WebQueue,
+        ctx: egui::Context,
+        volume: f32,
+        open_new_in_current: bool,
+    ) -> std::result::Result<Rc<Self>, String> {
+        let script = crate::compat::document_start_script(volume, open_new_in_current);
+        let q_title = queue.clone();
+        let ctx_title = ctx.clone();
+        let q_new = queue.clone();
+        let ctx_new = ctx.clone();
+        let builder = WebViewBuilder::new_with_web_context(web_context)
+            .with_url(url)
+            .with_visible(false)
+            .with_focused(false)
+            .with_autoplay(true)
+            .with_background_color((0x12, 0x15, 0x1d, 255))
+            .with_browser_accelerator_keys(false)
+            .with_back_forward_navigation_gestures(true)
+            .with_initialization_script(script)
+            .with_document_title_changed_handler(move |title| {
+                push(&q_title, WebEvent::Title(tab_id, title), &ctx_title);
+            })
+            .with_new_window_req_handler(move |uri, _features| {
+                push(&q_new, WebEvent::NewWindow(tab_id, uri), &ctx_new);
+                wry::NewWindowResponse::Deny
+            });
+        let webview = builder
+            .build_as_child(parent)
+            .map_err(|err| format!("WebView2: {err}"))?;
+        let controller = webview.controller();
+        let core = webview.webview();
+        let hwnd = webview.hwnd();
+
+        let page = Rc::new(Self {
+            tab_id,
+            webview,
+            hwnd,
+            controller,
+            core,
+            placement: RefCell::new(None),
+            last_outer: RefCell::new(None),
+            suspended: Cell::new(false),
+            background: Cell::new(false),
+            zoom: Cell::new(1.0),
+        });
+
+        attach_events(&page, queue, ctx);
+        Ok(page)
+    }
+
+    pub fn eval(&self, script: &str) {
+        let _ = self.webview.evaluate_script(script);
+    }
+
+    pub fn debug_eval(&self, script: &str) {
+        let _ = self
+            .webview
+            .evaluate_script_with_callback(script, move |result| {
+                eprintln!("[eval] {result}");
+            });
+    }
+
+    pub fn eval_find(&self, script: &str, queue: WebQueue, ctx: egui::Context) {
+        let tab_id = self.tab_id;
+        let _ = self
+            .webview
+            .evaluate_script_with_callback(script, move |result| {
+                let text = serde_json::from_str::<String>(&result).unwrap_or_else(|_| "0/0".to_owned());
+                push(&queue, WebEvent::FindResult(tab_id, text), &ctx);
+            });
+    }
+
+    pub fn load(&self, url: &str) {
+        let _ = self.webview.load_url(url);
+    }
+
+    pub fn reload(&self) {
+        let _ = self.webview.reload();
+    }
+
+    pub fn go_back(&self) {
+        let _ = self.webview.go_back();
+    }
+
+    pub fn go_forward(&self) {
+        let _ = self.webview.go_forward();
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.webview.can_go_back().unwrap_or(false)
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.webview.can_go_forward().unwrap_or(false)
+    }
+
+    pub fn stop(&self) {
+        unsafe {
+            let _ = self.core.Stop();
+        }
+    }
+
+    pub fn set_zoom(&self, factor: f32) {
+        self.zoom.set(factor as f64);
+        unsafe {
+            let _ = self.controller.SetZoomFactor(factor as f64);
+        }
+    }
+
+    pub fn focus_webview(&self) {
+        unsafe {
+            let _ = self
+                .controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
+    }
+
+    pub fn set_background(&self, background: bool) {
+        if self.background.get() == background {
+            return;
+        }
+        self.background.set(background);
+        if background {
+            if let Ok(core19) = self.core.cast::<ICoreWebView2_19>() {
+                unsafe {
+                    let _ = core19.SetMemoryUsageTargetLevel(
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+                    );
+                }
+            }
+        } else {
+            if self.suspended.get() {
+                if let Ok(core3) = self.core.cast::<ICoreWebView2_3>() {
+                    unsafe {
+                        let _ = core3.Resume();
+                    }
+                }
+                self.suspended.set(false);
+            }
+            if let Ok(core19) = self.core.cast::<ICoreWebView2_19>() {
+                unsafe {
+                    let _ = core19.SetMemoryUsageTargetLevel(
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn suspend(&self) {
+        if self.suspended.get() {
+            return;
+        }
+        if let Ok(core3) = self.core.cast::<ICoreWebView2_3>() {
+            let suspended = Rc::new(Cell::new(false));
+            let suspended_cb = suspended.clone();
+            let handler = TrySuspendCompletedHandler::create(Box::new(move |result, ok| {
+                if result.is_ok() && ok {
+                    suspended_cb.set(true);
+                }
+                Ok(())
+            }));
+            unsafe {
+                if core3.TrySuspend(&handler).is_ok() {
+                    // Remember optimistically; Resume is harmless when not suspended.
+                    self.suspended.set(true);
+                }
+            }
+        }
+    }
+
+    pub fn place(
+        &self,
+        ctx: &egui::Context,
+        output: Option<&egui::EmbeddedViewOutput>,
+        block_input: bool,
+    ) {
+        let window_outer = ctx.input(|input| input.viewport().outer_rect);
+        if window_outer != *self.last_outer.borrow() {
+            *self.last_outer.borrow_mut() = window_outer;
+            unsafe {
+                let _ = self.controller.NotifyParentWindowPositionChanged();
+            }
+        }
+        let placement = output.and_then(|output| self.compute_placement(ctx, output, block_input));
+        if *self.placement.borrow() == placement {
+            return;
+        }
+        match &placement {
+            Some(placement) => self.apply_placement(placement),
+            None => {
+                unsafe {
+                    let _ = self.controller.SetIsVisible(false);
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                }
+            },
+        }
+        *self.placement.borrow_mut() = placement;
+    }
+
+    fn compute_placement(
+        &self,
+        ctx: &egui::Context,
+        output: &egui::EmbeddedViewOutput,
+        block_input: bool,
+    ) -> Option<Placement> {
+        if !output.visible.is_positive() {
+            return None;
+        }
+        let ppp = ctx.pixels_per_point();
+        let bounds = to_win32_rect(to_pixels(output.rect, ppp));
+        let relative = |rect: egui::Rect| {
+            let px = to_pixels(rect, ppp);
+            to_win32_rect(px.translate(-egui::vec2(
+                bounds.left as f32,
+                bounds.top as f32,
+            )))
+        };
+        let egui_areas: Vec<egui::Rect> = output
+            .egui_input_areas
+            .iter()
+            .flat_map(|input| {
+                output
+                    .egui_paint_areas
+                    .iter()
+                    .map(move |paint| input.intersect(*paint))
+            })
+            .filter(|rect| rect.is_positive())
+            .collect();
+        let screen = ctx.content_rect();
+        let border = 5.0 / ppp;
+        let edges = [
+            egui::Rect::from_min_max(
+                screen.min,
+                egui::pos2(screen.min.x + border, screen.max.y),
+            ),
+            egui::Rect::from_min_max(
+                egui::pos2(screen.max.x - border, screen.min.y),
+                screen.max,
+            ),
+            egui::Rect::from_min_max(
+                screen.min,
+                egui::pos2(screen.max.x, screen.min.y + border),
+            ),
+            egui::Rect::from_min_max(
+                egui::pos2(screen.min.x, screen.max.y - border),
+                screen.max,
+            ),
+        ];
+        let mut cut = egui_areas;
+        cut.extend(edges);
+        let input_areas = output.visible.subtract(&cut);
+        let takes_input = !block_input && !input_areas.is_empty();
+        let region = if takes_input {
+            input_areas.into_iter().map(relative).collect()
+        } else {
+            vec![relative(output.visible)]
+        };
+        Some(Placement {
+            bounds,
+            region,
+            takes_input,
+        })
+    }
+
+    fn apply_placement(&self, placement: &Placement) {
+        let width = (placement.bounds.right - placement.bounds.left).max(1);
+        let height = (placement.bounds.bottom - placement.bounds.top).max(1);
+        if std::env::var_os("WATERWOLF_DEBUG_WEB").is_some() {
+            eprintln!(
+                "[place] tab={} bounds=({},{} {}x{}) takes_input={} regions={}",
+                self.tab_id,
+                placement.bounds.left,
+                placement.bounds.top,
+                width,
+                height,
+                placement.takes_input,
+                placement.region.len()
+            );
+        }
+        unsafe {
+            let _ = self.controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            });
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOP),
+                placement.bounds.left,
+                placement.bounds.top,
+                width,
+                height,
+                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE,
+            );
+            let _ = self.controller.SetIsVisible(true);
+            let _ = EnableWindow(self.hwnd, placement.takes_input);
+        }
+        set_window_region(self.hwnd, &placement.region);
+    }
+}
+
+fn attach_events(page: &Rc<Page>, queue: WebQueue, ctx: egui::Context) {
+    let tab_id = page.tab_id;
+    let mut token = 0i64;
+
+    unsafe {
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.core.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |sender, _args| {
+                if let Some(core) = sender {
+                    let url = source_of(&core);
+                    if !url.is_empty() {
+                        push(&q, WebEvent::Url(tab_id, url), &c);
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.core.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+                let mut uri = String::new();
+                if let Some(args) = args {
+                    let mut value = PWSTR::null();
+                    if args.Uri(&mut value).is_ok() {
+                        uri = pwstr_string(value);
+                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                            value.0 as *const c_void,
+                        ));
+                    }
+                }
+                if uri.is_empty() {
+                    if let Some(core) = sender {
+                        uri = source_of(&core);
+                    }
+                }
+                push(&q, WebEvent::LoadStarted(tab_id, uri), &c);
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.core.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                let success = args.as_ref().is_some_and(|args| {
+                    query_bool(|out| args.IsSuccess(out))
+                });
+                let url = sender.as_ref().map(source_of).unwrap_or_default();
+                push(&q, WebEvent::LoadFinished(tab_id, url, success), &c);
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.core.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
+                if let Some(core) = sender {
+                    let back = query_bool(|out| core.CanGoBack(out));
+                    let forward = query_bool(|out| core.CanGoForward(out));
+                    push(&q, WebEvent::History(tab_id, back, forward), &c);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        if let Ok(core12) = page.core.cast::<ICoreWebView2_12>() {
+            let q = queue.clone();
+            let c = ctx.clone();
+            let _ = core12.add_StatusBarTextChanged(
+                &StatusBarTextChangedEventHandler::create(Box::new(move |sender, _args| {
+                    let status = sender.as_ref().and_then(status_of);
+                    push(&q, WebEvent::Status(tab_id, status), &c);
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.core.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |sender, _args| {
+                let full = sender.as_ref().is_some_and(|core| {
+                    query_bool(|out| core.ContainsFullScreenElement(out))
+                });
+                push(&q, WebEvent::Fullscreen(tab_id, full), &c);
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        if let Ok(core15) = page.core.cast::<ICoreWebView2_15>() {
+            let q = queue.clone();
+            let c = ctx.clone();
+            let _ = core15.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
+                    let Some(sender) = sender else {
+                        return Ok(());
+                    };
+                    let Ok(core15) = sender.cast::<ICoreWebView2_15>() else {
+                        return Ok(());
+                    };
+                    let q = q.clone();
+                    let c = c.clone();
+                    let handler = GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+                        if result.is_ok() {
+                            if let Some(stream) = stream {
+                                if let Some(bytes) = read_stream(&stream) {
+                                    if !bytes.is_empty() {
+                                        push(&q, WebEvent::Favicon(tab_id, bytes), &c);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    }));
+                    let _ = core15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler);
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        let _ = page.core.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut value = PWSTR::null();
+                if args.TryGetWebMessageAsString(&mut value).is_ok() && !value.is_null() {
+                    let text = pwstr_string(value);
+                    windows::Win32::System::Com::CoTaskMemFree(Some(value.0 as *const c_void));
+                    if debug_js() {
+                        for line in text.lines() {
+                            eprintln!("js {line}");
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                push(&q, WebEvent::Focus(tab_id, true), &c);
+                Ok(())
+            })),
+            &mut token,
+        );
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.controller.add_LostFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                push(&q, WebEvent::Focus(tab_id, false), &c);
+                Ok(())
+            })),
+            &mut token,
+        );
+
+        let q = queue.clone();
+        let c = ctx.clone();
+        let _ = page.controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                let _ = args.KeyEventKind(&mut kind);
+                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                    && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                {
+                    return Ok(());
+                }
+                let mut vk = 0u32;
+                let _ = args.VirtualKey(&mut vk);
+                if let Some(action) = shortcut_action(vk) {
+                    let _ = args.SetHandled(true);
+                    push(&q, WebEvent::Accelerator(tab_id, action), &c);
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    }
+}
+
+fn read_stream(stream: &IStream) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 16384];
+    loop {
+        let mut read = 0u32;
+        let result = unsafe {
+            stream.Read(buffer.as_mut_ptr() as *mut c_void, buffer.len() as u32, Some(&mut read))
+        };
+        if result.is_err() || read == 0 {
+            break;
+        }
+        data.extend_from_slice(&buffer[..read as usize]);
+        if data.len() > 1024 * 1024 {
+            break;
+        }
+    }
+    if data.is_empty() { None } else { Some(data) }
+}
+

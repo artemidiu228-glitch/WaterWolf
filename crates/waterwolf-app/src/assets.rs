@@ -23,15 +23,15 @@ pub fn logo_large() -> ColorImage {
     color_image(LOGO_128)
 }
 
-pub fn logo_medium() -> ColorImage {
-    color_image(LOGO_64)
-}
-
 pub fn logo_small() -> ColorImage {
     color_image(LOGO_32)
 }
 
-pub fn window_icon() -> winit::window::Icon {
+pub fn window_icon_data() -> egui::IconData {
     let (width, height, rgba) = decode_rgba(LOGO_64);
-    winit::window::Icon::from_rgba(rgba, width, height).expect("valid window icon")
+    egui::IconData {
+        rgba,
+        width,
+        height,
+    }
 }

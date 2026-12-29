@@ -7,42 +7,25 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-# Engine: local Servo checkout (built artifacts are shared via .cargo/config.toml target-dir).
-servo = { path = "../../Downloads/wolfity/servo/components/servo", default-features = false, features = [
-    "background_hang_monitor",
-    "bluetooth",
-    "bundled",
-    "default_tooling",
-    "default_web_features",
-    "gamepad",
-    "geolocation",
-    "js_jit",
-    "media-source",
-    "multiprocess",
-    "no-wgl",
-    "storage-sql-conformance",
-    "testbinding",
+# Shell: eframe/wgpu renders the Waterwolf chrome above native WebView2 pages.
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "links", "clipboard"] }
+egui-wgpu = { version = "0.38.1", features = ["windows-present-above-child-windows"] }
+wry = "0.57.1"
+webview2-com = "0.39.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_DirectComposition",
+    "Win32_System_Com",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
-servo-allocator = { path = "../../Downloads/wolfity/servo/components/allocator", features = ["use-jemalloc"] }
-# Stylo static preferences (shared with Servo's style engine; used to enable
-# modern CSS features such as :has()).
-stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "6eb34ea2550e30902a2f8d321a7523d59853caf0" }
+raw-window-handle = "0.6"
 
-# Shell
 egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
-egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "wayland"] }
-egui_glow = { version = "0.38", features = ["winit"] }
-glow = "0.17.0"
 winit = "0.30.13"
 
-# Shared types
-euclid = "0.22"
-keyboard-types = { version = "0.8.3", features = ["serde", "webdriver"] }
-webrender_api = "0.70"
 url = "2.5"
-
-# Networking / misc
-rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "aws-lc-rs"] }
 log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
@@ -57,22 +40,9 @@ codegen-units = 1
 strip = true
 
 # Fast iteration build: no LTO and parallel codegen, so small UI edits rebuild
-# in about a minute instead of relinking the whole engine for ~10 minutes.
-# The first build of this profile compiles all dependencies once.
+# quickly.
 [profile.fast]
 inherits = "release"
 lto = false
 codegen-units = 16
 strip = false
-
-# Patched Stylo (Heion patches: container queries, -webkit-box/line-clamp,
-# page color schemes, script animations).
-[patch."https://github.com/servo/stylo"]
-selectors = { path = "../../Downloads/wolfity/stylo/selectors" }
-servo_arc = { path = "../../Downloads/wolfity/stylo/servo_arc" }
-stylo = { path = "../../Downloads/wolfity/stylo/style" }
-stylo_atoms = { path = "../../Downloads/wolfity/stylo/stylo_atoms" }
-stylo_dom = { path = "../../Downloads/wolfity/stylo/stylo_dom" }
-stylo_malloc_size_of = { path = "../../Downloads/wolfity/stylo/malloc_size_of" }
-stylo_static_prefs = { path = "../../Downloads/wolfity/stylo/stylo_static_prefs" }
-stylo_traits = { path = "../../Downloads/wolfity/stylo/style_traits" }

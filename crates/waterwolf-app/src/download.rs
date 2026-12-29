@@ -1,17 +1,13 @@
 //! Background file downloads for "Сохранить ссылку как…" and "Сохранить
 //! изображение как…" (WinHTTP streaming to disk), with progress shared with
-//! the UI thread and a cancel flag. Servo 0.9 has no download API, so the
-//! shell performs the transfer itself and keeps a journal in `downloads.json`.
+//! the UI thread and a cancel flag. The shell performs the transfer itself and
+//! keeps a journal in `downloads.json`.
 
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-
-use winit::event_loop::EventLoopProxy;
-
-use crate::app::UserEvent;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DownloadState {
@@ -100,7 +96,7 @@ fn sanitize(name: &str) -> String {
 pub fn spawn_download(
     url: &str,
     dest: PathBuf,
-    wake: EventLoopProxy<UserEvent>,
+    wake: egui::Context,
 ) -> DownloadHandle {
     let handle = DownloadHandle {
         received: Arc::new(AtomicU64::new(0)),
@@ -125,7 +121,7 @@ pub fn spawn_download(
             if let Ok(mut slot) = worker.state.lock() {
                 *slot = state;
             }
-            let _ = wake.send_event(UserEvent::Repaint);
+            wake.request_repaint();
         });
     handle
 }
@@ -140,7 +136,7 @@ fn fetch_to_file(
     url: &str,
     dest: &PathBuf,
     handle: &DownloadHandle,
-    wake: &EventLoopProxy<UserEvent>,
+    wake: &egui::Context,
 ) -> Result<(), Outcome> {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
@@ -321,7 +317,7 @@ fn fetch_to_file(
                     handle.received.fetch_add(read as u64, Ordering::Relaxed);
                     if last_wake.elapsed().as_millis() >= 120 {
                         last_wake = std::time::Instant::now();
-                        let _ = wake.send_event(UserEvent::Repaint);
+                        wake.request_repaint();
                     }
                 }
             }
@@ -339,7 +335,7 @@ fn fetch_to_file(
     _url: &str,
     _dest: &PathBuf,
     _handle: &DownloadHandle,
-    _wake: &EventLoopProxy<UserEvent>,
+    _wake: &egui::Context,
 ) -> Result<(), Outcome> {
     Err(Outcome::Failed("загрузки поддерживаются только в Windows".to_owned()))
 }

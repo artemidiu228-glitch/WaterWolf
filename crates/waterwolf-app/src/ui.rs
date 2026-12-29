@@ -10,12 +10,7 @@ use egui::{
     Align2, Color32, CornerRadius, Id, Margin, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
     pos2, vec2,
 };
-use egui_glow::CallbackFn;
-use euclid::default::{Point2D, Rect as EuclidRect, Size2D};
-
-use servo::{ContextMenuAction, ContextMenuItem, SelectElementOptionOrOptgroup, SimpleDialog};
-
-use crate::engine::{Action, AppCore, BlitCallback, Browser, Favicon, Tab, display_url};
+use crate::engine::{Action, AppCore, Browser, Favicon, Tab, display_url};
 use crate::theme;
 
 const OMNIBOX_ID: &str = "waterwolf-omnibox";
@@ -62,25 +57,15 @@ fn ellipsized(
     painter.layout_job(job)
 }
 
-/// Main UI entry point. Must be called inside `EguiGlow::run`.
-pub fn draw(
-    ui: &mut Ui,
-    core: &Rc<AppCore>,
-    actions: &mut Vec<Action>,
-    blit: Option<BlitCallback>,
-) {
+/// Main UI entry point. Called from the eframe `App::ui` pass.
+pub fn draw(ui: &mut Ui, core: &Rc<AppCore>, actions: &mut Vec<Action>) {
     let ctx = ui.ctx().clone();
     let mut browser = core.browser.borrow_mut();
 
     ensure_textures(&ctx, &mut browser);
     let browser_ref = &mut *browser;
     for tab in browser_ref.tabs.iter_mut() {
-        refresh_favicon(
-            &ctx,
-            tab,
-            &mut browser_ref.start_icons,
-            &browser_ref.store.quick_links,
-        );
+        refresh_favicon(&ctx, tab);
     }
 
     if browser.surrender_focus {
@@ -99,10 +84,10 @@ pub fn draw(
     ctx.data_mut(|data| {
         data.insert_temp(
             Id::unique("waterwolf-maximized"),
-            core.window.is_maximized(),
+            core.is_maximized(),
         );
     });
-    let fullscreen = core.window.fullscreen().is_some();
+    let fullscreen = core.is_fullscreen();
     let vertical_tabs = browser.settings.vertical_tabs && !fullscreen;
     let sidebar_w = if vertical_tabs {
         theme::VERTICAL_TABS_W
@@ -159,19 +144,9 @@ pub fn draw(
     } else if let Some(page) = internal_page {
         draw_internal_page(ui, &ctx, &mut browser, actions, content_rect, &page);
     } else {
-        if let Some(blit) = blit {
-            let callback = Arc::new(CallbackFn::new(move |info, painter| {
-                let clip = info.viewport_in_pixels();
-                let rect_in_parent = EuclidRect::new(
-                    Point2D::new(clip.left_px, clip.from_bottom_px),
-                    Size2D::new(clip.width_px, clip.height_px),
-                );
-                blit(painter.gl(), rect_in_parent);
-            }));
-            ui.painter().add(egui::PaintCallback {
-                rect: content_rect,
-                callback,
-            });
+        if let Some(tab_id) = browser.active_tab().map(|tab| tab.id) {
+            egui::EmbeddedView::new(crate::engine::page_view_id(tab_id))
+                .show_in(ui, content_rect);
         }
         draw_page_overlays(ui, &ctx, &browser, content_rect);
         draw_findbar(&ctx, &mut browser, actions, content_rect);
@@ -182,7 +157,6 @@ pub fn draw(
         draw_tab_menu(&ctx, &mut browser, actions, width, window_rect.height());
     }
     draw_about(&ctx, &browser, actions);
-    draw_controls(&ctx, &mut browser, actions);
 
     let needs_animation = browser
         .active_tab()
@@ -212,37 +186,25 @@ fn ensure_textures(ctx: &egui::Context, browser: &mut Browser) {
     });
 }
 
-fn refresh_favicon(
-    ctx: &egui::Context,
-    tab: &mut Tab,
-    start_icons: &mut crate::favicons::StartIcons,
-    quick_links: &[crate::favicons::QuickLink],
-) {
+fn refresh_favicon(ctx: &egui::Context, tab: &mut Tab) {
     if !tab.favicon_dirty {
         return;
     }
     tab.favicon_dirty = false;
-    let image = match tab.webview.as_ref().and_then(|webview| {
-        let favicon = webview.favicon()?;
-        let color_image = crate::engine::image_to_color_image(&favicon);
-        Some((color_image, [favicon.width, favicon.height], favicon))
-    }) {
-        Some(result) => result,
-        None => {
-            tab.favicon = None;
-            return;
-        },
+    let Some(image) = tab.favicon_pending.take() else {
+        return;
     };
-    let (color_image, size, source) = image;
-    if let Some(url) = &tab.url {
-        start_icons.remember(url.as_str(), &source, quick_links);
+    let [width, height] = image.resolution();
+    if width == 0 || height == 0 {
+        return;
     }
+    let _ = (width, height);
     let texture = ctx.load_texture(
         format!("favicon-{}", tab.id),
-        color_image,
+        image,
         egui::TextureOptions::LINEAR,
     );
-    tab.favicon = Some(Favicon { texture, size });
+    tab.favicon = Some(Favicon { texture });
 }
 
 // ── Tab strip ─────────────────────────────────────────────────────────────
@@ -1593,7 +1555,7 @@ fn draw_start_page(
     painter.text(
         pos2(center_x, rect.bottom() - 22.0),
         Align2::CENTER_CENTER,
-        "Waterwolf 0.5.1 · движок Servo · Rust",
+        "Waterwolf 0.6.0 · движок WebView2 (Chromium) · Rust",
         theme::font(11.5),
         theme::TEXT_FAINT,
     );
@@ -1813,13 +1775,13 @@ fn draw_about(ctx: &egui::Context, browser: &Browser, actions: &mut Vec<Action>)
                         .color(theme::TEXT),
                 );
                 ui.label(
-                    egui::RichText::new("Версия 0.5.1 · личный браузер")
+                    egui::RichText::new("Версия 0.6.0 · личный браузер")
                         .size(12.5)
                         .color(theme::TEXT_MUTED),
                 );
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new("Движок: Servo 0.9 (WebRender + Stylo)")
+                    egui::RichText::new("Движок: WebView2 (Chromium, Microsoft Edge)")
                         .size(12.0)
                         .color(theme::TEXT_MUTED),
                 );
@@ -2026,19 +1988,7 @@ fn select_all(ctx: &egui::Context, id: Id, char_count: usize) {
     }
 }
 
-// ── Page controls (select, context menu, alert/confirm/prompt) ─────────────
-
-fn draw_controls(ctx: &egui::Context, browser: &mut Browser, actions: &mut Vec<Action>) {
-    if browser.controls.dialog.is_some() {
-        draw_dialog(ctx, browser);
-    } else if browser.controls.select.is_some() {
-        draw_select_popup(ctx, browser);
-    } else if browser.controls.color_picker.is_some() {
-        draw_color_picker(ctx, browser);
-    } else if browser.controls.context_menu.is_some() {
-        draw_context_menu(ctx, browser, actions);
-    }
-}
+// ── Popup frame shared by omnibox suggestions and the find bar ────────────
 
 fn popup_frame() -> egui::Frame {
     egui::Frame::new()
@@ -2054,497 +2004,6 @@ fn popup_frame() -> egui::Frame {
         })
 }
 
-fn popup_row(ui: &mut Ui, label: &str, marker: &str, disabled: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-    let hovered = resp.hovered() && !disabled;
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(6), theme::overlay(20));
-    }
-    let color = if disabled {
-        theme::TEXT_FAINT
-    } else {
-        theme::TEXT
-    };
-    let galley = ellipsized(
-        ui.painter(),
-        label,
-        theme::font(13.0),
-        color,
-        rect.width() - 44.0,
-    );
-    ui.painter().galley(
-        pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        color,
-    );
-    if !marker.is_empty() {
-        ui.painter().text(
-            pos2(rect.right() - 10.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            marker,
-            theme::font(12.0),
-            theme::ACCENT,
-        );
-    }
-    resp.clicked() && !disabled
-}
-
-fn draw_select_popup(ctx: &egui::Context, browser: &mut Browser) {
-    let Some(mut select) = browser.controls.select.take() else {
-        return;
-    };
-    let ppp = ctx.pixels_per_point().max(0.01);
-    let element = select.position();
-    let multi = select.allow_select_multiple();
-    let selected: Vec<usize> = if multi {
-        browser.controls.select_multi.clone()
-    } else {
-        select.selected_options()
-    };
-    let width = ((element.width() as f32 / ppp).max(200.0)).min(520.0);
-    let screen = ctx.content_rect();
-    let pos = egui::pos2(
-        (browser.content_rect.left() + element.min.x as f32 / ppp).clamp(screen.left() + 4.0, (screen.right() - width - 20.0).max(4.0)),
-        (browser.content_rect.top() + element.max.y as f32 / ppp + 2.0).min((screen.bottom() - 160.0).max(4.0)),
-    );
-    let mut chosen: Option<usize> = None;
-    let mut toggle: Option<usize> = None;
-    let area = egui::Area::new(Id::unique("waterwolf-select-popup"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            popup_frame().show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        for entry in select.options() {
-                            match entry {
-                                SelectElementOptionOrOptgroup::Option(option) => {
-                                    let marker = if selected.contains(&option.id) { "✓" } else { "" };
-                                    if popup_row(ui, &option.label, marker, option.is_disabled) {
-                                        if multi {
-                                            toggle = Some(option.id);
-                                        } else {
-                                            chosen = Some(option.id);
-                                        }
-                                    }
-                                },
-                                SelectElementOptionOrOptgroup::Optgroup { label, options } => {
-                                    ui.add_space(2.0);
-                                    ui.label(
-                                        egui::RichText::new(label)
-                                            .font(theme::font(11.0))
-                                            .color(theme::TEXT_FAINT),
-                                    );
-                                    for option in options {
-                                        let marker = if selected.contains(&option.id) { "✓" } else { "" };
-                                        if popup_row(ui, &option.label, marker, option.is_disabled) {
-                                            if multi {
-                                                toggle = Some(option.id);
-                                            } else {
-                                                chosen = Some(option.id);
-                                            }
-                                        }
-                                    }
-                                },
-                            }
-                        }
-                    });
-                if multi {
-                    ui.add_space(4.0);
-                    if popup_row(ui, "Готово", "", false) {
-                        chosen = Some(usize::MAX);
-                    }
-                }
-            });
-        });
-    browser.controls.rect = area.response.rect;
-    if let Some(id) = chosen {
-        if multi {
-            select.select(browser.controls.select_multi.clone());
-        } else {
-            select.select(vec![id]);
-        }
-        select.submit();
-        browser.controls.select_multi.clear();
-        return;
-    }
-    if let Some(id) = toggle {
-        if let Some(index) = browser.controls.select_multi.iter().position(|item| *item == id) {
-            browser.controls.select_multi.remove(index);
-        } else {
-            browser.controls.select_multi.push(id);
-        }
-    }
-    browser.controls.select = Some(select);
-}
-
-const COLOR_PRESETS: [[u8; 3]; 16] = [
-    [0x00, 0x00, 0x00],
-    [0x7f, 0x7f, 0x7f],
-    [0x88, 0x17, 0x14],
-    [0x80, 0x80, 0x00],
-    [0x00, 0x80, 0x00],
-    [0x00, 0x80, 0x80],
-    [0x00, 0x00, 0x80],
-    [0x80, 0x00, 0x80],
-    [0xff, 0xff, 0xff],
-    [0xc0, 0xc0, 0xc0],
-    [0xff, 0x00, 0x00],
-    [0xff, 0xff, 0x00],
-    [0x00, 0xff, 0x00],
-    [0x00, 0xff, 0xff],
-    [0x00, 0x00, 0xff],
-    [0xff, 0x00, 0xff],
-];
-
-fn draw_color_picker(ctx: &egui::Context, browser: &mut Browser) {
-    let Some(mut picker) = browser.controls.color_picker.take() else {
-        return;
-    };
-    let ppp = ctx.pixels_per_point().max(0.01);
-    let element = picker.position();
-    if browser.controls.color_edit.is_none() {
-        let initial = picker
-            .current_color()
-            .map(|color| [color.red, color.green, color.blue])
-            .unwrap_or([0x33, 0x66, 0xcc]);
-        browser.controls.color_edit = Some(initial);
-    }
-    let mut rgb = browser.controls.color_edit.unwrap_or([0x33, 0x66, 0xcc]);
-    let width = 272.0;
-    let height = 244.0;
-    let screen = ctx.content_rect();
-    let pos = egui::pos2(
-        (browser.content_rect.left() + element.min.x as f32 / ppp)
-            .clamp(screen.left() + 4.0, (screen.right() - width - 20.0).max(4.0)),
-        (browser.content_rect.top() + element.max.y as f32 / ppp + 2.0)
-            .min((screen.bottom() - height).max(4.0)),
-    );
-    let mut decision: Option<bool> = None;
-    let area = egui::Area::new(Id::unique("waterwolf-color-picker"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            popup_frame().show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                ui.label(
-                    egui::RichText::new("Цвет")
-                        .font(theme::font_semibold(13.0))
-                        .color(theme::TEXT),
-                );
-                for row in 0..2 {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for col in 0..8 {
-                            let preset = COLOR_PRESETS[row * 8 + col];
-                            let (rect, resp) =
-                                ui.allocate_exact_size(vec2(26.0, 20.0), Sense::click());
-                            ui.painter().rect_filled(
-                                rect,
-                                CornerRadius::same(4),
-                                Color32::from_rgb(preset[0], preset[1], preset[2]),
-                            );
-                            let border = if resp.hovered() {
-                                Stroke::new(1.5, Color32::WHITE)
-                            } else if preset == rgb {
-                                Stroke::new(1.5, theme::ACCENT)
-                            } else {
-                                Stroke::new(1.0, theme::BORDER_SUBTLE)
-                            };
-                            ui.painter().rect_stroke(
-                                rect,
-                                CornerRadius::same(4),
-                                border,
-                                StrokeKind::Inside,
-                            );
-                            if resp.clicked() {
-                                rgb = preset;
-                            }
-                        }
-                    });
-                }
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(64.0, 26.0), Sense::hover());
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(6),
-                        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
-                    );
-                    ui.painter().rect_stroke(
-                        rect,
-                        CornerRadius::same(6),
-                        Stroke::new(1.0, theme::BORDER_SUBTLE),
-                        StrokeKind::Inside,
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]))
-                            .font(theme::font(13.0))
-                            .color(theme::TEXT_MUTED),
-                    );
-                });
-                ui.add(egui::Slider::new(&mut rgb[0], 0..=255).text("К"));
-                ui.add(egui::Slider::new(&mut rgb[1], 0..=255).text("З"));
-                ui.add(egui::Slider::new(&mut rgb[2], 0..=255).text("С"));
-                ui.add_space(2.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if dialog_button(ui, "ОК", true) {
-                        decision = Some(true);
-                    }
-                    if dialog_button(ui, "Отмена", false) {
-                        decision = Some(false);
-                    }
-                });
-            });
-        });
-    browser.controls.rect = area.response.rect;
-    browser.controls.color_edit = Some(rgb);
-    if decision.is_none() && ctx.input(|i| i.pointer.any_pressed()) {
-        let pointer = ctx.input(|i| i.pointer.interact_pos());
-        let inside = pointer.is_some_and(|pointer| area.response.rect.contains(pointer));
-        if !inside {
-            decision = Some(false);
-        }
-    }
-    match decision {
-        Some(true) => {
-            picker.select(Some(servo::RgbColor {
-                red: rgb[0],
-                green: rgb[1],
-                blue: rgb[2],
-            }));
-            picker.submit();
-            browser.controls.color_edit = None;
-        },
-        Some(false) => {
-            drop(picker);
-            browser.controls.color_edit = None;
-        },
-        None => {
-            browser.controls.color_picker = Some(picker);
-        },
-    }
-}
-
-fn context_action_label(action: ContextMenuAction, _fallback: &str) -> String {
-    match action {
-        ContextMenuAction::GoBack => "Назад".to_owned(),
-        ContextMenuAction::GoForward => "Вперёд".to_owned(),
-        ContextMenuAction::Reload => "Обновить".to_owned(),
-        ContextMenuAction::CopyLink => "Копировать ссылку".to_owned(),
-        ContextMenuAction::OpenLinkInNewWebView => "Открыть в новой вкладке".to_owned(),
-        ContextMenuAction::CopyImageLink => "Копировать адрес картинки".to_owned(),
-        ContextMenuAction::OpenImageInNewView => "Открыть картинку в новой вкладке".to_owned(),
-        ContextMenuAction::Cut => "Вырезать".to_owned(),
-        ContextMenuAction::Copy => "Копировать".to_owned(),
-        ContextMenuAction::Paste => "Вставить".to_owned(),
-        ContextMenuAction::SelectAll => "Выделить всё".to_owned(),
-    }
-}
-
-fn draw_context_menu(ctx: &egui::Context, browser: &mut Browser, actions: &mut Vec<Action>) {
-    let Some(menu) = browser.controls.context_menu.take() else {
-        return;
-    };
-    let ppp = ctx.pixels_per_point().max(0.01);
-    let element = menu.position();
-    let entries: Vec<Option<(String, ContextMenuAction, bool)>> = menu
-        .items()
-        .iter()
-        .map(|item| match item {
-            ContextMenuItem::Item {
-                label,
-                action,
-                enabled,
-            } => Some((context_action_label(*action, label), *action, *enabled)),
-            ContextMenuItem::Separator => None,
-        })
-        .collect();
-    let info = menu.element_info();
-    let link_url = info.link_url.as_ref().map(|url| url.as_str().to_owned());
-    let image_url = info.image_url.as_ref().map(|url| url.as_str().to_owned());
-    let width = 248.0;
-    let screen = ctx.content_rect();
-    let custom_rows = usize::from(link_url.is_some()) + usize::from(image_url.is_some());
-    let height = (entries.len() + custom_rows) as f32 * 30.0 + 24.0;
-    let pos = egui::pos2(
-        (browser.content_rect.left() + element.min.x as f32 / ppp)
-            .clamp(screen.left() + 4.0, (screen.right() - width - 16.0).max(4.0)),
-        (browser.content_rect.top() + element.max.y as f32 / ppp)
-            .clamp(screen.top() + 4.0, (screen.bottom() - height - 4.0).max(4.0)),
-    );
-    let mut chosen: Option<ContextMenuAction> = None;
-    let mut save_link = false;
-    let mut save_image = false;
-    let area = egui::Area::new(Id::unique("waterwolf-context-menu"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(pos)
-        .show(ctx, |ui| {
-            popup_frame().show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for entry in &entries {
-                    match entry {
-                        Some((label, action, enabled)) => {
-                            if popup_row(ui, label, "", !*enabled) {
-                                chosen = Some(*action);
-                            }
-                        },
-                        None => menu_separator(ui),
-                    }
-                }
-                if link_url.is_some() || image_url.is_some() {
-                    menu_separator(ui);
-                }
-                if link_url.is_some() && popup_row(ui, "Сохранить ссылку как…", "", false) {
-                    save_link = true;
-                }
-                if image_url.is_some() && popup_row(ui, "Сохранить изображение как…", "", false) {
-                    save_image = true;
-                }
-            });
-        });
-    browser.controls.rect = area.response.rect;
-    if save_link {
-        menu.dismiss();
-        if let Some(url) = link_url {
-            actions.push(Action::SaveLink(url));
-        }
-    } else if save_image {
-        menu.dismiss();
-        if let Some(url) = image_url {
-            actions.push(Action::SaveImage(url));
-        }
-    } else if let Some(action) = chosen {
-        menu.select(action);
-    } else if ctx.input(|i| i.pointer.any_pressed()) {
-        let pointer = ctx.input(|i| i.pointer.interact_pos());
-        let inside = pointer.is_some_and(|pointer| area.response.rect.contains(pointer));
-        if inside {
-            browser.controls.context_menu = Some(menu);
-        } else {
-            menu.dismiss();
-        }
-    } else {
-        browser.controls.context_menu = Some(menu);
-    }
-}
-
-fn dialog_button(ui: &mut Ui, label: &str, primary: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 32.0), Sense::click());
-    let hovered = resp.hovered();
-    let fill = if primary {
-        if hovered {
-            theme::ACCENT.gamma_multiply(1.15)
-        } else {
-            theme::ACCENT
-        }
-    } else if hovered {
-        theme::overlay(24)
-    } else {
-        theme::overlay(12)
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        theme::font_semibold(13.0),
-        if primary {
-            Color32::WHITE
-        } else {
-            theme::TEXT
-        },
-    );
-    resp.clicked()
-}
-
-fn draw_dialog(ctx: &egui::Context, browser: &mut Browser) {
-    let Some(state) = browser.controls.dialog.as_ref() else {
-        return;
-    };
-    let message = state.dialog.message().to_owned();
-    let is_prompt = matches!(state.dialog, SimpleDialog::Prompt(_));
-    let is_alert = matches!(state.dialog, SimpleDialog::Alert(_));
-    let focus_requested = state.focus_requested;
-    let mut input = state.input.clone();
-    let mut result: Option<bool> = None;
-    let mut focus_now = focus_requested;
-    let modal = egui::Modal::new(Id::unique("waterwolf-page-dialog")).show(ctx, |ui| {
-        popup_frame()
-            .inner_margin(Margin::same(18))
-            .corner_radius(CornerRadius::same(12))
-            .show(ui, |ui| {
-                ui.set_width(380.0);
-                if !is_prompt && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    result = Some(true);
-                }
-                ui.label(
-                    egui::RichText::new(&message)
-                        .font(theme::font(14.0))
-                        .color(theme::TEXT),
-                );
-                if is_prompt {
-                    ui.add_space(10.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut input)
-                            .font(theme::font(14.0))
-                            .align(Align2::LEFT_CENTER)
-                            .text_color(theme::TEXT)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if !focus_now {
-                        resp.request_focus();
-                        focus_now = true;
-                    }
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        result = Some(true);
-                    }
-                }
-                ui.add_space(14.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if dialog_button(ui, "ОК", true) {
-                        result = Some(true);
-                    }
-                    if !is_alert && dialog_button(ui, "Отмена", false) {
-                        result = Some(false);
-                    }
-                });
-            });
-    });
-    browser.controls.rect = modal.response.rect;
-    if let Some(state) = browser.controls.dialog.as_mut() {
-        state.input = input;
-        state.focus_requested = focus_now;
-    }
-    if result.is_none() && modal.should_close() {
-        result = Some(false);
-    }
-    let Some(confirm) = result else {
-        return;
-    };
-    let Some(state) = browser.controls.dialog.take() else {
-        return;
-    };
-    if confirm {
-        match state.dialog {
-            SimpleDialog::Prompt(mut prompt) => {
-                prompt.set_current_value(&state.input);
-                prompt.confirm();
-            },
-            other => other.confirm(),
-        }
-    } else {
-        state.dialog.dismiss();
-    }
-    browser.webview_focused = true;
-    browser.surrender_focus = true;
-    browser.controls.sync_focus = true;
-}
 
 // ── Find in page bar ──────────────────────────────────────────────────────
 
@@ -3938,7 +3397,7 @@ fn draw_settings_page(
                                 ui.add_space(10.0);
                                 settings_card(ui, "О браузере", |ui| {
                                     ui.label(
-                                        egui::RichText::new("Waterwolf 0.5.1 · движок Servo 0.9")
+                                        egui::RichText::new("Waterwolf 0.6.0 · движок WebView2 (Chromium)")
                                             .font(theme::font(12.5))
                                             .color(theme::TEXT_MUTED),
                                     );

@@ -10,9 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use winit::event_loop::EventLoopProxy;
-
-use crate::app::UserEvent;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct QuickLink {
@@ -116,11 +113,11 @@ pub struct StartIcons {
     host_fetches: usize,
     wallpaper: Option<egui::TextureHandle>,
     wallpaper_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
-    wake: EventLoopProxy<UserEvent>,
+    wake: egui::Context,
 }
 
 impl StartIcons {
-    pub fn new(wake: EventLoopProxy<UserEvent>) -> Self {
+    pub fn new(wake: egui::Context) -> Self {
         Self {
             textures: HashMap::new(),
             requested: HashSet::new(),
@@ -157,7 +154,7 @@ impl StartIcons {
             .spawn(move || {
                 if let Some(image) = decode_wallpaper() {
                     let _ = tx.send(image);
-                    let _ = wake.send_event(UserEvent::Repaint);
+                    wake.request_repaint();
                 }
             });
         None
@@ -192,7 +189,7 @@ impl StartIcons {
                 .name("favicon-start".into())
                 .spawn(move || {
                     if fetch_and_cache(&host) {
-                        let _ = wake.send_event(UserEvent::Repaint);
+                        wake.request_repaint();
                     }
                 });
         }
@@ -226,7 +223,7 @@ impl StartIcons {
                 .name("favicon-site".into())
                 .spawn(move || {
                     if fetch_and_cache(&host_owned) {
-                        let _ = wake.send_event(UserEvent::Repaint);
+                        wake.request_repaint();
                     }
                 });
         }
@@ -234,7 +231,7 @@ impl StartIcons {
     }
 
     /// Store a favicon that came from a page load for one of the quick links.
-    pub fn remember(&mut self, page_url: &str, image: &servo::Image, quick_links: &[QuickLink]) {
+    pub fn remember(&mut self, page_url: &str, image: &egui::ColorImage, quick_links: &[QuickLink]) {
         let Some(host) = url::Url::parse(page_url)
             .ok()
             .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
@@ -244,7 +241,11 @@ impl StartIcons {
         if !is_quick_link_host(&host, quick_links) || cache_path(&host).exists() {
             return;
         }
-        let Some(rgba) = image_to_rgba(image) else {
+        let [width, height] = image.resolution();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let Some(rgba) = image::RgbaImage::from_raw(width as u32, height as u32, image.as_raw().to_vec()) else {
             return;
         };
         if let Some(png) = encode_png(&rgba) {
@@ -255,31 +256,6 @@ impl StartIcons {
             }
         }
     }
-}
-
-fn image_to_rgba(image: &servo::Image) -> Option<image::RgbaImage> {
-    use servo::PixelFormat;
-    let width = image.width;
-    let height = image.height;
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let data: Vec<u8> = match image.format {
-        PixelFormat::RGBA8 => image.unmultiply_data(),
-        PixelFormat::BGRA8 => image
-            .data()
-            .chunks_exact(4)
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], pixel[3]])
-            .collect(),
-        PixelFormat::RGB8 => image
-            .data()
-            .chunks_exact(3)
-            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
-            .collect(),
-        _ => return None,
-    };
-    let raw = image::RgbaImage::from_raw(width, height, data)?;
-    Some(scale_down(raw))
 }
 
 fn scale_down(source: image::RgbaImage) -> image::RgbaImage {
@@ -295,7 +271,7 @@ fn scale_down(source: image::RgbaImage) -> image::RgbaImage {
     image::imageops::resize(&source, new_w, new_h, image::imageops::FilterType::Lanczos3)
 }
 
-fn decode_icon(bytes: &[u8]) -> Option<egui::ColorImage> {
+pub fn decode_icon(bytes: &[u8]) -> Option<egui::ColorImage> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let rgba = scale_down(decoded.to_rgba8());
     let (width, height) = (rgba.width() as usize, rgba.height() as usize);

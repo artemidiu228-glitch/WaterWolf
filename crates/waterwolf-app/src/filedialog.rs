@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use winit::window::Window;
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 pub fn pick_files(
     window: &Window,
     filters: &[String],
@@ -151,6 +152,7 @@ pub fn pick_files(
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
 pub fn pick_files(
     _window: &Window,
     _filters: &[String],

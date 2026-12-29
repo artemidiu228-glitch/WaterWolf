@@ -1,15 +1,6 @@
-//! Compatibility shims injected into every page as Servo user scripts.
-//!
-//! Servo 0.9 ships a minimal Web Animations implementation: `Element.animate()`
-//! exists, but `Animation` has no playback methods (`play()`, `pause()`,
-//! `cancel()`, …), no `playState` and no `getAnimations()`. Sites built on
-//! React (for example GitHub's signed-out homepage) call those methods inside
-//! effects; the thrown `TypeError` sends React into an endless update loop
-//! ("Maximum update depth exceeded", React error #185) and the page stays
-//! blank. The shim only fills in members that are missing, so once Servo
-//! implements them natively it becomes a no-op.
-
-use servo::UserScript;
+//! Scripts injected into every WebView2 page at document start: volume
+//! control, open-new-in-current-tab handling, in-page find and the Web
+//! Animations shim (a no-op in Chromium, kept for parity).
 
 const WEB_ANIMATIONS_SHIM: &str = r#"(function () {
   if (typeof window === 'undefined' || !window.Animation) return;
@@ -397,7 +388,7 @@ const FIND_SCRIPT: &str = r#"(function () {
 /// `<video>`/`<audio>` elements, including ones created later. The value is
 /// applied again on every `play` / `loadedmetadata` event.
 const VOLUME_SCRIPT: &str = r#"(function () {
-  window.__wwVolume = 1;
+  if (typeof window.__wwVolume !== 'number') window.__wwVolume = 1;
   function apply(el, unmute) {
     if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
     var v = Number(window.__wwVolume);
@@ -441,7 +432,7 @@ const VOLUME_SCRIPT: &str = r#"(function () {
 /// context menu. Toggled by `window.__wwOpenNewInCurrent`.
 const OPEN_NEW_IN_CURRENT_SCRIPT: &str = r#"(function () {
   if (window.top !== window) return;
-  window.__wwOpenNewInCurrent = true;
+  if (typeof window.__wwOpenNewInCurrent !== 'boolean') window.__wwOpenNewInCurrent = true;
   function resolve(url) {
     try {
       var u = new URL(String(url), window.location.href);
@@ -510,15 +501,73 @@ const FPS_LOG_SCRIPT: &str = r#"(function () {
   requestAnimationFrame(tick);
 })();"#;
 
-pub fn user_scripts() -> Vec<UserScript> {
-    let mut scripts = vec![
-        UserScript::new(WEB_ANIMATIONS_SHIM.to_owned(), None),
-        UserScript::new(FIND_SCRIPT.to_owned(), None),
-        UserScript::new(VOLUME_SCRIPT.to_owned(), None),
-        UserScript::new(OPEN_NEW_IN_CURRENT_SCRIPT.to_owned(), None),
-    ];
-    if std::env::var_os("WATERWOLF_FPS_LOG").is_some() {
-        scripts.push(UserScript::new(FPS_LOG_SCRIPT.to_owned(), None));
+
+/// Console bridge used by tests: forwards page console output to the host
+/// (which prints it when `WATERWOLF_DEBUG_JS` is set).
+const DEBUG_JS_SCRIPT: &str = r#"(function () {
+  if (!window.chrome || !window.chrome.webview || !window.chrome.webview.postMessage) return;
+  function send(level, args) {
+    try {
+      var parts = [];
+      for (var i = 0; i < args.length; i++) {
+        var a = args[i];
+        if (typeof a === 'string') { parts.push(a); continue; }
+        try { parts.push(JSON.stringify(a)); } catch (e) { parts.push(String(a)); }
+      }
+      window.chrome.webview.postMessage('wwlog [' + level + '] ' + parts.join(' '));
+    } catch (e) {}
+  }
+  var levels = ['log', 'info', 'warn', 'error', 'debug'];
+  for (var i = 0; i < levels.length; i++) {
+    (function (level) {
+      var orig = console[level];
+      console[level] = function () {
+        send(level, arguments);
+        if (orig) return orig.apply(console, arguments);
+      };
+    })(levels[i]);
+  }
+  window.addEventListener('error', function (e) {
+    send('error', ['JS error: ' + e.message + ' @ ' + e.filename + ':' + e.lineno]);
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    send('error', ['unhandledrejection: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason))]);
+  });
+})();"#;
+
+/// Full initialization script installed on every WebView2 document before
+/// any page script runs.
+fn push_wrapped(script: &mut String, source: &str) {
+    script.push_str("try {\n");
+    script.push_str(source);
+    script.push_str(
+        "\n} catch (e) { try { console.error('waterwolf init script error: ' + (e && e.message ? e.message : e)); } catch (_) {} }\n",
+    );
+}
+
+/// Full initialization script installed on every WebView2 document before
+/// any page script runs.
+pub fn document_start_script(volume: f32, open_new_in_current: bool) -> String {
+    let volume = if volume.is_finite() {
+        volume.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let mut script = String::new();
+    script.push_str("window.__wwVolume = ");
+    script.push_str(&format!("{volume:.3}"));
+    script.push_str(";\nwindow.__wwOpenNewInCurrent = ");
+    script.push_str(if open_new_in_current { "true" } else { "false" });
+    script.push_str(";\n");
+    if std::env::var_os("WATERWOLF_DEBUG_JS").is_some() {
+        push_wrapped(&mut script, DEBUG_JS_SCRIPT);
     }
-    scripts
+    push_wrapped(&mut script, WEB_ANIMATIONS_SHIM);
+    push_wrapped(&mut script, FIND_SCRIPT);
+    push_wrapped(&mut script, VOLUME_SCRIPT);
+    push_wrapped(&mut script, OPEN_NEW_IN_CURRENT_SCRIPT);
+    if std::env::var_os("WATERWOLF_FPS_LOG").is_some() {
+        push_wrapped(&mut script, FPS_LOG_SCRIPT);
+    }
+    script
 }
