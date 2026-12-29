@@ -6,7 +6,7 @@
 
 ## Что уже есть
 
-- Движок **Servo 0.9** (WebRender + Stylo + SpiderMonkey) — собран из исходников в `~/Downloads/wolfity/servo`, артефакты переиспользуются.
+- Движок **Servo 0.9** (WebRender + Stylo + SpiderMonkey) — собран из исходников в `~/Downloads/wolfity/servo` с патчами из Heion (`Goddv/servo`, MPL-2.0: Media Source Extensions + GStreamer, `document.all`, перерисовка inline-SVG, `:has()`, `-webkit-box`/`line-clamp`, `background-clip: text`, CSS-счётчики, IndexedDB, Web Locks и др.) и патчами Stylo оттуда же (container queries, `-webkit-box`, page color schemes, script animations).
 - Оболочка **Waterwolf** на `egui 0.38` + `winit 0.30`:
   - окно без системной рамки, как в Firefox: вкладки в заголовке (favicon, заголовок, закрытие, «+», средний клик закрывает, Ctrl+T/W/Tab/1–9), перетаскивание вкладок для смены порядка, правый клик по вкладке — меню (дублировать, выгрузить из памяти, закрыть, закрыть другие), Ctrl+Shift+T — вернуть закрытую вкладку, перетаскивание окна за вкладку или пустую часть шапки, двойной клик — развернуть, свои кнопки свернуть / развернуть / закрыть, изменение размера за края и углы;
   - сессия сохраняется в `%LOCALAPPDATA%\Waterwolf\session.json`: при запуске без URL вкладки прошлого раза восстанавливаются (активная загружается сразу, остальные — выгруженными, с заголовками, и подгружаются при выборе);
@@ -20,6 +20,7 @@
   - в Servo включены CSS/DOM-возможности, выключенные в 0.9 по умолчанию: `:has()`, `:nth-child(… of …)`, `text-overflow`, `appearance`, `word-break: break-word`, `masking`, `overscroll-behavior`, `scrollbar-styling`/`scrollbar-gutter`, `text-wrap: balance/pretty`, `hyphens`, `text-underline-position`, `text-emphasis`, `shape-outside`, `resize`, `zoom`, `column-rule`, `subgrid`, `@scope`, style queries, `scroll-behavior`, SVG-свойства, `text-box`, `white-space-collapse: preserve-spaces`; DOM: `execCommand`, `FontFace`, IndexedDB, IntersectionObserver, Web Animations, WebGL2, StorageManager, Permissions и др.;
   - статусная строка ссылки, индикатор загрузки, масштаб страницы (Ctrl+±/0), полный экран (F11), «О Waterwolf»;
   - тёмная тема «сталь + ледяной синий» из логотипа, встроенные шрифты **Golos Text** (интерфейс) + **Unbounded** (надпись Waterwolf); варианты пар — в `docs/fonts-preview.html`.
+- Медиа: видео и звук через GStreamer 1.28.10 и Media Source Extensions (YouTube и видеосайты; отдельный pipeline на `SourceBuffer`); в релизном архиве рядом с `waterwolf.exe` лежат нужные DLL и плагины GStreamer (41 плагин + библиотеки, ~53 МБ), медиастек поднимается только при воспроизведении.
 - Скорость и память: GUI-subsystem (без мелькающего окна консоли), ленивая инициализация движка (стартовая страница рисуется без Servo, движок собирается при первом переходе на сайт), окно на экране за ~260 мс, ~58 МБ RAM на стартовой странице; релиз собирается с `lto = "thin"`, `codegen-units = 1`, `strip = true`. Трассировка фаз старта: `WATERWOLF_TIMING=1`.
 - Комфорт и экономия RAM: фоновые вкладки не выгружаются при переключении — страница остаётся как была (позиция, введённый текст, состояние); выгрузка только при превышении бюджета памяти процесса (рабочий набор больше 1024 МБ, `WATERWOLF_MEMORY_BUDGET_MB`, `0` — отключить; выгружаются самые старые фоновые вкладки, вкладка остаётся с URL/заголовком/favicon) или вручную через меню вкладки «Выгрузить из памяти»; idle-trim рабочего набора (8 с без ввода в неактивном окне / 45 с в активном), дисковый HTTP-кэш Servo в `%LOCALAPPDATA%\Waterwolf\cache`.
 
@@ -44,7 +45,7 @@ cargo build --release
 
 - `.cargo/config.toml` направляет `target-dir` в `~/Downloads/wolfity/servo/target`, поэтому `waterwolf.exe` появляется рядом с `servoshell.exe` и уже готовыми DLL (ANGLE `libEGL/libGLESv2`, VC runtime).
 - `rust-toolchain.toml` фиксирует `1.99.1-x86_64-pc-windows-msvc` — тот же тулчейн, которым собран Servo.
-- Движок подключён как path-зависимость на локальный клон Servo (`../../Downloads/wolfity/servo/components/servo`) с тем же набором фич, что у `servoshell` (`--media-stack dummy`).
+- Движок подключён как path-зависимость на локальный клон Servo (`../../Downloads/wolfity/servo/components/servo`) с фичами `media-source` (GStreamer + MSE), `default_web_features`, `multiprocess`, `js_jit` и др.; Stylo подключён через `[patch]` на локальный патченый клон (`../../Downloads/wolfity/stylo`). Для сборки нужен GStreamer SDK 1.28.10: `PATH` с `gst\bin`, `PKG_CONFIG_PATH=gst\lib\pkgconfig`.
 - Профиль (кэш, storage) лежит в `%LOCALAPPDATA%\Waterwolf`.
 
 ## Структура
@@ -79,6 +80,7 @@ PLAN.md                        план развития
 
 - **artemidiu228-glitch** — автор проекта: идея, тестирование, обратная связь.
 - **DeepSeek** — ИИ-ассистент: код оболочки (chrome на egui, вкладки и сессия, поиск по странице, история и закладки, настройки, совместимость с сайтами), сборка и тесты.
+- **Heion** ([Goddv/Heion](https://github.com/Goddv/Heion), MPL-2.0) — открытый браузер на Servo: из него взяты патчи движка (MSE/GStreamer, `document.all`, inline-SVG, `:has()`, `-webkit-box`/`line-clamp`, `background-clip: text`, счётчики, IndexedDB и др.), патчи Stylo и патч GStreamer MSE для Windows.
 
 ## Дальше (этап 1)
 
@@ -87,6 +89,8 @@ PLAN.md                        план развития
 - [x] настройки: страница `waterwolf://settings` — поисковик (DuckDuckGo / Google / Bing / свой шаблон) и домашняя страница; тема — пока только тёмная;
 - [x] контекстное меню страницы, диалоги (`<select>`, alert/confirm/prompt), выбор файла (`<input type=file>`), выбор цвета (`<input type=color>`), полноэкранный режим по запросу страницы; HTTP-авторизация и тултипы — пока нет;
 - [x] LTO-сборка (`lto = "thin"`, `codegen-units = 1`, `strip = true` в `[profile.release]`);
-- [ ] сборка с GStreamer (видео/аудио) и замеры против Firefox.
+- [x] сборка с GStreamer 1.28.10 и MSE (видео/аудио, YouTube): `media-source`, патч GStreamer MSE от Heion (`gstmse`/`gstplay`), плагины и DLL рядом с exe; замеры против Firefox — ещё впереди.
 
-Известные ограничения движка: страница результатов Google (новая вёрстка на `@container`-запросах) в Servo 0.9 ломается — раскладка не умеет container queries, поэтому поиск по умолчанию — DuckDuckGo; Google открывается, но результаты съезжают. Видео/аудио на сайте требуют сборки Servo с GStreamer (сейчас медиастек `dummy`).
+Проверено на патченом движке (2026-12-29): YouTube открывается и играет видео через MSE + GStreamer (кадры меняются, страница рендерится как в обычном браузере); результаты Google отображаются нормально (вёрстка на `@container`-запросах работает); TikTok открывает ленту; история показывает favicon сайтов. Скриншоты: `shots/waterwolf-youtube.png`, `shots/waterwolf-google.png`, `shots/waterwolf-tiktok.png`.
+
+Известные ограничения движка: нет DRM (Widevine/Netflix и подобные), кодеки — те, что есть в плагинах GStreamer (VP9/AV1/Opus/Theora/Vorbis/FFmpeg-плагин `gstlibav`); HTTP-авторизация и тултипы пока не сделаны; только тёмная тема.

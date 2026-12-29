@@ -17,6 +17,7 @@ servo = { path = "../../Downloads/wolfity/servo/components/servo", default-featu
     "gamepad",
     "geolocation",
     "js_jit",
+    "media-source",
     "multiprocess",
     "no-wgl",
     "storage-sql-conformance",
@@ -54,3 +55,15 @@ uuid = { version = "1", features = ["v4"] }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Patched Stylo (Heion patches: container queries, -webkit-box/line-clamp,
+# page color schemes, script animations).
+[patch."https://github.com/servo/stylo"]
+selectors = { path = "../../Downloads/wolfity/stylo/selectors" }
+servo_arc = { path = "../../Downloads/wolfity/stylo/servo_arc" }
+stylo = { path = "../../Downloads/wolfity/stylo/style" }
+stylo_atoms = { path = "../../Downloads/wolfity/stylo/stylo_atoms" }
+stylo_dom = { path = "../../Downloads/wolfity/stylo/stylo_dom" }
+stylo_malloc_size_of = { path = "../../Downloads/wolfity/stylo/malloc_size_of" }
+stylo_static_prefs = { path = "../../Downloads/wolfity/stylo/stylo_static_prefs" }
+stylo_traits = { path = "../../Downloads/wolfity/stylo/style_traits" }
