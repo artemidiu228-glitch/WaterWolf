@@ -14,44 +14,72 @@ use winit::event_loop::EventLoopProxy;
 
 use crate::app::UserEvent;
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct QuickLink {
-    pub name: &'static str,
-    pub url: &'static str,
-    pub color: [u8; 3],
+    pub name: String,
+    pub url: String,
 }
 
-pub const QUICK_LINKS: [QuickLink; 6] = [
-    QuickLink {
-        name: "Wikipedia",
-        url: "https://ru.wikipedia.org/",
-        color: [0x3d, 0x4a, 0x63],
-    },
-    QuickLink {
-        name: "YouTube",
-        url: "https://www.youtube.com/",
-        color: [0xc0, 0x30, 0x30],
-    },
-    QuickLink {
-        name: "GitHub",
-        url: "https://github.com/",
-        color: [0x3a, 0x44, 0x56],
-    },
-    QuickLink {
-        name: "Habr",
-        url: "https://habr.com/ru/",
-        color: [0x2f, 0x7d, 0xb8],
-    },
-    QuickLink {
-        name: "Reddit",
-        url: "https://www.reddit.com/",
-        color: [0xd0, 0x48, 0x22],
-    },
-    QuickLink {
-        name: "DuckDuckGo",
-        url: "https://duckduckgo.com/",
-        color: [0xde, 0x58, 0x36],
-    },
-];
+impl QuickLink {
+    pub fn color(&self) -> [u8; 3] {
+        let host = host_of(&self.url).unwrap_or_default();
+        if let Some(color) = known_color(&host) {
+            return color;
+        }
+        const COLORS: [[u8; 3]; 8] = [
+            [0x3d, 0x6f, 0xb5],
+            [0x2f, 0x8a, 0x6e],
+            [0x9a, 0x5a, 0xb5],
+            [0xc0, 0x6a, 0x2e],
+            [0x3a, 0x8a, 0xb0],
+            [0xb0, 0x4a, 0x5a],
+            [0x5a, 0x7a, 0x3a],
+            [0x6a, 0x6a, 0x8a],
+        ];
+        let hash = host
+            .bytes()
+            .fold(0u32, |acc, byte| acc.wrapping_mul(31).wrapping_add(byte as u32));
+        COLORS[(hash as usize) % COLORS.len()]
+    }
+}
+
+fn known_color(host: &str) -> Option<[u8; 3]> {
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    Some(match host {
+        "wikipedia.org" => [0x3d, 0x4a, 0x63],
+        "youtube.com" => [0xc0, 0x30, 0x30],
+        "github.com" => [0x3a, 0x44, 0x56],
+        "habr.com" => [0x2f, 0x7d, 0xb8],
+        "reddit.com" => [0xd0, 0x48, 0x22],
+        "duckduckgo.com" => [0xde, 0x58, 0x36],
+        "rutracker.org" => [0x3a, 0x6e, 0xa5],
+        "tiktok.com" => [0x25, 0x25, 0x28],
+        "google.com" => [0x42, 0x85, 0xf4],
+        "mail.google.com" => [0xea, 0x43, 0x35],
+        "euroki.org" => [0x2e, 0x8b, 0x57],
+        "myinstants.com" => [0xe0, 0x7a, 0x1f],
+        "iloveimg.com" => [0x5a, 0x4a, 0xd6],
+        _ => return None,
+    })
+}
+
+/// Tiles shown on the start page when the profile has no `quick_links.json`.
+pub fn default_quick_links() -> Vec<QuickLink> {
+    [
+        ("Wikipedia", "https://ru.wikipedia.org/"),
+        ("YouTube", "https://www.youtube.com/"),
+        ("GitHub", "https://github.com/"),
+        ("Habr", "https://habr.com/ru/"),
+        ("Reddit", "https://www.reddit.com/"),
+        ("DuckDuckGo", "https://duckduckgo.com/"),
+    ]
+    .into_iter()
+    .map(|(name, url)| QuickLink {
+        name: name.to_owned(),
+        url: url.to_owned(),
+    })
+    .collect()
+}
 
 /// Cached icons are scaled down to this size (sources smaller than this are
 /// kept at their own size).
@@ -73,16 +101,16 @@ fn cache_path(host: &str) -> PathBuf {
     cache_dir().join(format!("{}.png", host.replace(':', "_")))
 }
 
-fn is_quick_link_host(host: &str) -> bool {
-    QUICK_LINKS
+fn is_quick_link_host(host: &str, quick_links: &[QuickLink]) -> bool {
+    quick_links
         .iter()
-        .filter_map(|link| host_of(link.url))
+        .filter_map(|link| host_of(&link.url))
         .any(|candidate| candidate == host)
 }
 
 pub struct StartIcons {
-    textures: HashMap<&'static str, egui::TextureHandle>,
-    requested: HashSet<&'static str>,
+    textures: HashMap<String, egui::TextureHandle>,
+    requested: HashSet<String>,
     host_textures: HashMap<String, egui::TextureHandle>,
     host_requested: HashSet<String>,
     host_fetches: usize,
@@ -141,27 +169,27 @@ impl StartIcons {
     pub fn texture(
         &mut self,
         ctx: &egui::Context,
-        link: &'static QuickLink,
+        link: &QuickLink,
     ) -> Option<egui::TextureHandle> {
-        if let Some(texture) = self.textures.get(link.name) {
+        if let Some(texture) = self.textures.get(&link.url) {
             return Some(texture.clone());
         }
-        let host = host_of(link.url)?;
+        let host = host_of(&link.url)?;
         if let Ok(bytes) = std::fs::read(cache_path(&host)) {
             if let Some(image) = decode_icon(&bytes) {
                 let texture = ctx.load_texture(
-                    format!("start-icon-{}", link.name),
+                    format!("start-icon-{}", link.url),
                     image,
                     egui::TextureOptions::LINEAR,
                 );
-                self.textures.insert(link.name, texture.clone());
+                self.textures.insert(link.url.clone(), texture.clone());
                 return Some(texture);
             }
         }
-        if self.requested.insert(link.name) {
+        if self.requested.insert(link.url.clone()) {
             let wake = self.wake.clone();
             let _ = std::thread::Builder::new()
-                .name(format!("favicon-{}", link.name))
+                .name("favicon-start".into())
                 .spawn(move || {
                     if fetch_and_cache(&host) {
                         let _ = wake.send_event(UserEvent::Repaint);
@@ -206,14 +234,14 @@ impl StartIcons {
     }
 
     /// Store a favicon that came from a page load for one of the quick links.
-    pub fn remember(&mut self, page_url: &str, image: &servo::Image) {
+    pub fn remember(&mut self, page_url: &str, image: &servo::Image, quick_links: &[QuickLink]) {
         let Some(host) = url::Url::parse(page_url)
             .ok()
             .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
         else {
             return;
         };
-        if !is_quick_link_host(&host) || cache_path(&host).exists() {
+        if !is_quick_link_host(&host, quick_links) || cache_path(&host).exists() {
             return;
         }
         let Some(rgba) = image_to_rgba(image) else {

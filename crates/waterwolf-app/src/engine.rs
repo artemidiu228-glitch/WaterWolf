@@ -218,6 +218,12 @@ pub struct Browser {
     pub library_query: String,
     /// Library page the search text belongs to (cleared when switching pages).
     pub library_query_page: String,
+    /// Cached rows of the History / Bookmarks pages, rebuilt only when the
+    /// page, the search text or the stored data changes.
+    pub library_cache: crate::ui::LibraryCache,
+    /// Cached omnibox suggestions for the current address bar text.
+    pub omni_suggestions: Vec<crate::store::Suggestion>,
+    pub omni_suggestions_key: (String, u64),
     /// Running downloads by id (the journal lives in `store.downloads`).
     pub downloads_active: HashMap<u64, crate::download::DownloadHandle>,
     /// URL waiting for the native "Сохранить как" dialog (handled between frames).
@@ -271,6 +277,9 @@ impl Browser {
             page_fullscreen: false,
             library_query: String::new(),
             library_query_page: String::new(),
+            library_cache: crate::ui::LibraryCache::default(),
+            omni_suggestions: Vec::new(),
+            omni_suggestions_key: (String::new(), 0),
             downloads_active: HashMap::new(),
             pending_save: None,
             wake,

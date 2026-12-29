@@ -274,6 +274,13 @@ impl ApplicationHandler<UserEvent> for App {
             // counters, ruby, grid-lanes, light-dark() images. -webkit-text-fill-color
             // stays off too: without background-clip:text it would make gradient text
             // invisible.
+            // Spread style/layout work over more of the available cores: the
+            // Servo defaults (3 style threads, 4 pool workers) leave most of a
+            // 12-thread CPU idle while a heavy page like the TikTok feed updates.
+            preferences.layout_threads = 6;
+            preferences.layout_parallelism_job_count_minimum = 2;
+            preferences.layout_parallelism_job_size_minimum = 8;
+            preferences.thread_pool_workers_max = 8;
             preferences.layout_css_anchor_positioning_enabled = true;
             preferences.layout_css_aspect_ratio_enabled = true;
             preferences.layout_css_backdrop_filter_enabled = true;

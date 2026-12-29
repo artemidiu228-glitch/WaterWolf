@@ -75,7 +75,12 @@ pub fn draw(
     ensure_textures(&ctx, &mut browser);
     let browser_ref = &mut *browser;
     for tab in browser_ref.tabs.iter_mut() {
-        refresh_favicon(&ctx, tab, &mut browser_ref.start_icons);
+        refresh_favicon(
+            &ctx,
+            tab,
+            &mut browser_ref.start_icons,
+            &browser_ref.store.quick_links,
+        );
     }
 
     if browser.surrender_focus {
@@ -188,6 +193,7 @@ fn refresh_favicon(
     ctx: &egui::Context,
     tab: &mut Tab,
     start_icons: &mut crate::favicons::StartIcons,
+    quick_links: &[crate::favicons::QuickLink],
 ) {
     if !tab.favicon_dirty {
         return;
@@ -206,7 +212,7 @@ fn refresh_favicon(
     };
     let (color_image, size, source) = image;
     if let Some(url) = &tab.url {
-        start_icons.remember(url.as_str(), &source);
+        start_icons.remember(url.as_str(), &source, quick_links);
     }
     let texture = ctx.load_texture(
         format!("favicon-{}", tab.id),
@@ -751,7 +757,12 @@ fn draw_toolbar(
     }
     let suggestions: Vec<crate::store::Suggestion> =
         if browser.address_editing && !browser.omni_dismissed && !query.trim().is_empty() {
-            browser.store.suggestions(&query, 6)
+            let key = (query.clone(), browser.store.generation());
+            if browser.omni_suggestions_key != key {
+                browser.omni_suggestions = browser.store.suggestions(&query, 6);
+                browser.omni_suggestions_key = key;
+            }
+            browser.omni_suggestions.clone()
         } else {
             Vec::new()
         };
@@ -1186,19 +1197,29 @@ fn draw_start_page(
     }
 
     // Quick links
-    let tile_w = 88.0;
     let tile_h = 82.0;
     let gap = 10.0;
-    let tiles = &crate::favicons::QUICK_LINKS;
-    let total_w = tiles.len() as f32 * tile_w + (tiles.len() as f32 - 1.0) * gap;
+    let tiles = &browser.store.quick_links;
+    let count = tiles.len() as f32;
+    let max_w = (rect.width() - 48.0).max(200.0);
+    let tile_w = if count > 0.0 {
+        ((max_w - (count - 1.0).max(0.0) * gap) / count).clamp(60.0, 88.0)
+    } else {
+        88.0
+    };
+    let total_w = if count > 0.0 {
+        count * tile_w + (count - 1.0) * gap
+    } else {
+        0.0
+    };
     let mut tile_x = center_x - total_w / 2.0;
     let tile_y = search_rect.bottom() + 34.0;
     for link in tiles {
-        let name = link.name;
-        let url = link.url;
+        let name = link.name.as_str();
+        let url = link.url.as_str();
         let tile_rect = Rect::from_min_size(pos2(tile_x, tile_y), vec2(tile_w, tile_h));
         let resp = ui
-            .interact(tile_rect, Id::unique(("waterwolf-tile", name)), Sense::click())
+            .interact(tile_rect, Id::unique(("waterwolf-tile", url)), Sense::click())
             .on_hover_text(url);
         if resp.hovered() {
             painter.rect_filled(tile_rect, CornerRadius::same(12), theme::overlay(14));
@@ -1213,7 +1234,8 @@ fn draw_start_page(
                 painter.image(texture.id(), icon_rect, uv_full(), Color32::WHITE);
             },
             None => {
-                painter.circle_filled(circle, 19.0, Color32::from_rgb(link.color[0], link.color[1], link.color[2]));
+                let color = link.color();
+                painter.circle_filled(circle, 19.0, Color32::from_rgb(color[0], color[1], color[2]));
                 let letter = name.chars().next().unwrap_or('?').to_string();
                 painter.text(
                     circle,
@@ -2170,7 +2192,8 @@ fn draw_findbar(
                         .font(theme::font(13.0))
                         .text_color(theme::TEXT)
                         .hint_text("Найти на странице")
-                        .desired_width(210.0);
+                        .desired_width(210.0)
+                        .min_size(vec2(210.0, row_h));
                     let response = ui.add_sized([210.0, row_h], edit);
                     if browser.find_focus_requested {
                         response.request_focus();
@@ -2285,6 +2308,16 @@ struct LibraryRow {
     download_received: u64,
     download_total: u64,
     download_error: String,
+}
+
+/// Cached rows of the History / Bookmarks pages so a large imported history
+/// is not re-sorted and re-formatted on every frame.
+#[derive(Default)]
+pub struct LibraryCache {
+    key: Option<(String, String, u64, i64)>,
+    rows: Vec<LibraryRow>,
+    tops: Vec<f32>,
+    total_height: f32,
 }
 
 fn library_host(url: &str) -> Option<String> {
@@ -2411,6 +2444,128 @@ fn library_text_button(ui: &Ui, rect: Rect, id: Id, label: &str, enabled: bool) 
     resp.clicked() && enabled
 }
 
+fn build_library_rows(
+    page: &str,
+    browser: &Browser,
+    needle: &str,
+    now: crate::timeutil::LocalTime,
+) -> Vec<LibraryRow> {
+    let is_history = page == "history";
+    let is_bookmarks = page == "bookmarks";
+    let matches = |title: &str, url: &str| {
+        needle.is_empty()
+            || crate::store::contains_ci(title, needle)
+            || crate::store::contains_ci(url, needle)
+    };
+    let mut rows: Vec<LibraryRow> = Vec::new();
+    if is_history {
+        let mut entries: Vec<&crate::store::HistoryEntry> = browser.store.history.iter().collect();
+        entries.sort_by(|a, b| b.last_visit.cmp(&a.last_visit));
+        let mut last_group = String::new();
+        for entry in entries {
+            let title = if entry.title.is_empty() {
+                entry.url.clone()
+            } else {
+                entry.title.clone()
+            };
+            if !matches(&title, &entry.url) {
+                continue;
+            }
+            let group = crate::timeutil::HistoryGroup::of(entry.last_visit, &now);
+            let label = group.label(entry.last_visit);
+            let header = if label != last_group {
+                last_group = label.clone();
+                Some(label)
+            } else {
+                None
+            };
+            let meta = match group {
+                crate::timeutil::HistoryGroup::Today | crate::timeutil::HistoryGroup::Yesterday => {
+                    crate::timeutil::format_time(entry.last_visit)
+                },
+                _ => crate::timeutil::format_date(entry.last_visit),
+            };
+            rows.push(LibraryRow {
+                title,
+                url: entry.url.clone(),
+                meta,
+                group: header,
+                host: library_host(&entry.url),
+                download_id: None,
+                download_state: String::new(),
+                download_received: 0,
+                download_total: 0,
+                download_error: String::new(),
+            });
+        }
+    } else if is_bookmarks {
+        let mut entries: Vec<&crate::store::Bookmark> = browser.store.bookmarks.iter().collect();
+        entries.sort_by(|a, b| b.added.cmp(&a.added));
+        for bookmark in entries {
+            let title = if bookmark.title.is_empty() {
+                bookmark.url.clone()
+            } else {
+                bookmark.title.clone()
+            };
+            if !matches(&title, &bookmark.url) {
+                continue;
+            }
+            rows.push(LibraryRow {
+                title,
+                url: bookmark.url.clone(),
+                meta: crate::timeutil::format_date(bookmark.added),
+                group: None,
+                host: library_host(&bookmark.url),
+                download_id: None,
+                download_state: String::new(),
+                download_received: 0,
+                download_total: 0,
+                download_error: String::new(),
+            });
+        }
+    } else {
+        let mut entries: Vec<&crate::store::DownloadEntry> = browser.store.downloads.iter().collect();
+        entries.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
+        for entry in entries {
+            let title = if entry.filename.is_empty() {
+                entry.url.clone()
+            } else {
+                entry.filename.clone()
+            };
+            if !matches(&title, &entry.url) {
+                continue;
+            }
+            rows.push(LibraryRow {
+                title,
+                url: entry.url.clone(),
+                meta: crate::timeutil::format_time(entry.started),
+                group: None,
+                host: library_host(&entry.url),
+                download_id: Some(entry.id),
+                download_state: entry.state.clone(),
+                download_received: entry.received,
+                download_total: entry.total,
+                download_error: entry.error.clone(),
+            });
+        }
+    }
+    rows
+}
+
+fn layout_library_rows(rows: &[LibraryRow], is_downloads: bool) -> (Vec<f32>, f32) {
+    let row_h = if is_downloads { 58.0 } else { 52.0 };
+    let mut tops = Vec::with_capacity(rows.len());
+    let mut y = 0.0_f32;
+    for row in rows {
+        if row.group.is_some() {
+            y += 32.0;
+        }
+        tops.push(y);
+        y += row_h;
+    }
+    (tops, y)
+}
+
 fn draw_library_page(
     ui: &mut Ui,
     ctx: &egui::Context,
@@ -2512,7 +2667,8 @@ fn draw_library_page(
         .font(theme::font(13.0))
         .text_color(theme::TEXT)
         .hint_text(hint)
-        .desired_width(edit_rect.width());
+        .desired_width(edit_rect.width())
+        .min_size(vec2(edit_rect.width(), edit_rect.height()));
     ui.put(edit_rect, edit);
     if !query.is_empty() {
         let clear_rect = Rect::from_center_size(
@@ -2603,103 +2759,31 @@ fn draw_library_page(
     // Rows
     let now = crate::timeutil::now_local();
     let needle = query.trim().to_lowercase();
-    let matches = |title: &str, url: &str| {
-        needle.is_empty()
-            || title.to_lowercase().contains(&needle)
-            || url.to_lowercase().contains(&needle)
-    };
-    let mut rows: Vec<LibraryRow> = Vec::new();
-    if is_history {
-        let mut entries: Vec<&crate::store::HistoryEntry> = browser.store.history.iter().collect();
-        entries.sort_by(|a, b| b.last_visit.cmp(&a.last_visit));
-        let mut last_group = String::new();
-        for entry in entries {
-            let title = if entry.title.is_empty() {
-                entry.url.clone()
-            } else {
-                entry.title.clone()
-            };
-            if !matches(&title, &entry.url) {
-                continue;
-            }
-            let group = crate::timeutil::HistoryGroup::of(entry.last_visit, &now);
-            let label = group.label(entry.last_visit);
-            let header = if label != last_group {
-                last_group = label.clone();
-                Some(label)
-            } else {
-                None
-            };
-            let meta = match group {
-                crate::timeutil::HistoryGroup::Today | crate::timeutil::HistoryGroup::Yesterday => {
-                    crate::timeutil::format_time(entry.last_visit)
-                },
-                _ => crate::timeutil::format_date(entry.last_visit),
-            };
-            rows.push(LibraryRow {
-                title,
-                url: entry.url.clone(),
-                meta,
-                group: header,
-                host: library_host(&entry.url),
-                download_id: None,
-                download_state: String::new(),
-                download_received: 0,
-                download_total: 0,
-                download_error: String::new(),
-            });
-        }
-    } else if is_bookmarks {
-        let mut entries: Vec<&crate::store::Bookmark> = browser.store.bookmarks.iter().collect();
-        entries.sort_by(|a, b| b.added.cmp(&a.added));
-        for bookmark in entries {
-            let title = if bookmark.title.is_empty() {
-                bookmark.url.clone()
-            } else {
-                bookmark.title.clone()
-            };
-            if !matches(&title, &bookmark.url) {
-                continue;
-            }
-            rows.push(LibraryRow {
-                title,
-                url: bookmark.url.clone(),
-                meta: crate::timeutil::format_date(bookmark.added),
-                group: None,
-                host: library_host(&bookmark.url),
-                download_id: None,
-                download_state: String::new(),
-                download_received: 0,
-                download_total: 0,
-                download_error: String::new(),
-            });
-        }
+    let live_rows: Vec<LibraryRow>;
+    let live_tops: Vec<f32>;
+    let (rows, tops, total_height): (&[LibraryRow], &[f32], f32) = if is_downloads {
+        live_rows = build_library_rows(page, browser, &needle, now);
+        let (built_tops, built_height) = layout_library_rows(&live_rows, true);
+        live_tops = built_tops;
+        (&live_rows, &live_tops, built_height)
     } else {
-        let mut entries: Vec<&crate::store::DownloadEntry> = browser.store.downloads.iter().collect();
-        entries.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
-        for entry in entries {
-            let title = if entry.filename.is_empty() {
-                entry.url.clone()
-            } else {
-                entry.filename.clone()
-            };
-            if !matches(&title, &entry.url) {
-                continue;
-            }
-            rows.push(LibraryRow {
-                title,
-                url: entry.url.clone(),
-                meta: crate::timeutil::format_time(entry.started),
-                group: None,
-                host: library_host(&entry.url),
-                download_id: Some(entry.id),
-                download_state: entry.state.clone(),
-                download_received: entry.received,
-                download_total: entry.total,
-                download_error: entry.error.clone(),
-            });
+        let key = (
+            page.to_owned(),
+            needle.clone(),
+            browser.store.generation(),
+            now.days,
+        );
+        if browser.library_cache.key.as_ref() != Some(&key) {
+            let built = build_library_rows(page, browser, &needle, now);
+            let (built_tops, built_height) = layout_library_rows(&built, false);
+            browser.library_cache.key = Some(key);
+            browser.library_cache.rows = built;
+            browser.library_cache.tops = built_tops;
+            browser.library_cache.total_height = built_height;
         }
-    }
+        let cache = &browser.library_cache;
+        (&cache.rows[..], &cache.tops[..], cache.total_height)
+    };
     let total_rows = rows.len();
 
     let main_rect = Rect::from_min_max(pos2(sidebar.right() + 1.0, body_top), rect.max);
@@ -2722,28 +2806,43 @@ fn draw_library_page(
             theme::TEXT_FAINT,
         );
     } else {
+        let row_h = if is_downloads { 58.0 } else { 52.0 };
+        let pad_top = 6.0;
+        let pad_bottom = 12.0;
+        let content_h = pad_top + total_height + pad_bottom;
         ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
             ui.set_clip_rect(list_rect);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_space(6.0);
-                    let row_h = if is_downloads { 58.0 } else { 52.0 };
-                    for (index, row) in rows.iter().enumerate() {
+                .show_viewport(ui, |ui, viewport| {
+                    ui.set_height(content_h);
+                    let origin = pos2(ui.max_rect().left(), ui.max_rect().top());
+                    let width = ui.available_width();
+                    let view_top = viewport.min.y - pad_top;
+                    let view_bottom = viewport.max.y - pad_top;
+                    let first = tops.partition_point(|&top| top + row_h <= view_top);
+                    let end = tops
+                        .partition_point(|&top| top < view_bottom)
+                        .min(rows.len());
+                    for index in first..end {
+                        let row = &rows[index];
+                        let row_top = origin.y + pad_top + tops[index];
                         if let Some(group) = &row.group {
-                            let (group_rect, _) =
-                                ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
                             ui.painter().text(
-                                pos2(group_rect.left() + 18.0, group_rect.center().y + 4.0),
+                                pos2(origin.x + 18.0, row_top - 32.0 + 20.0),
                                 Align2::LEFT_CENTER,
                                 group,
                                 theme::font_semibold(12.5),
                                 theme::TEXT_MUTED,
                             );
                         }
-                        let (row_rect, resp) =
-                            ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                        let row_rect = row_rect.shrink2(vec2(8.0, 0.0));
+                        let row_rect_full = Rect::from_min_size(pos2(origin.x, row_top), vec2(width, row_h));
+                        let resp = ui.interact(
+                            row_rect_full,
+                            Id::unique(("waterwolf-library-row", page, index)),
+                            Sense::click(),
+                        );
+                        let row_rect = row_rect_full.shrink2(vec2(8.0, 0.0));
                         let hovered = resp.hovered();
                         if hovered {
                             ui.painter().rect_filled(row_rect, CornerRadius::same(8), theme::overlay(14));
@@ -2941,7 +3040,6 @@ fn draw_library_page(
                             }
                         }
                     }
-                    ui.add_space(12.0);
                 });
         });
     }

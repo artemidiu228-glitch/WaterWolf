@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::favicons::{QuickLink, default_quick_links};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub url: String,
@@ -63,13 +65,17 @@ pub struct Suggestion {
     pub url: String,
 }
 
-const HISTORY_LIMIT: usize = 3000;
+const HISTORY_LIMIT: usize = 50_000;
 
 #[derive(Default)]
 pub struct Store {
     pub history: Vec<HistoryEntry>,
     pub bookmarks: Vec<Bookmark>,
     pub downloads: Vec<DownloadEntry>,
+    pub quick_links: Vec<QuickLink>,
+    /// Incremented whenever history or bookmarks change; the UI uses it to
+    /// invalidate its cached library rows and omnibox suggestions.
+    generation: u64,
     history_dirty: bool,
     bookmarks_dirty: bool,
     downloads_dirty: bool,
@@ -94,6 +100,10 @@ fn downloads_path() -> PathBuf {
     crate::app::profile_dir().join("downloads.json")
 }
 
+fn quick_links_path() -> PathBuf {
+    crate::app::profile_dir().join("quick_links.json")
+}
+
 fn write_json<T: Serialize>(path: &PathBuf, value: &T) {
     if let Ok(json) = serde_json::to_string(value) {
         let tmp = path.with_extension("json.tmp");
@@ -101,6 +111,41 @@ fn write_json<T: Serialize>(path: &PathBuf, value: &T) {
             let _ = std::fs::rename(&tmp, path);
         }
     }
+}
+
+/// Case-insensitive substring search without allocating for ASCII text.
+pub fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let hay = haystack.as_bytes();
+        let needle = needle_lower.as_bytes();
+        if needle.len() > hay.len() {
+            return false;
+        }
+        return hay.windows(needle.len()).any(|window| {
+            window
+                .iter()
+                .zip(needle)
+                .all(|(byte, expected)| byte.to_ascii_lowercase() == *expected)
+        });
+    }
+    let needle: Vec<char> = needle_lower.chars().collect();
+    haystack.char_indices().any(|(start, _)| {
+        let mut matched = 0;
+        for ch in haystack[start..].chars() {
+            if matched == needle.len() {
+                break;
+            }
+            let lower = ch.to_lowercase().next().unwrap_or(ch);
+            if lower != needle[matched] {
+                break;
+            }
+            matched += 1;
+        }
+        matched == needle.len()
+    })
 }
 
 impl Store {
@@ -122,14 +167,29 @@ impl Store {
                 entry.state = "cancelled".to_owned();
             }
         }
+        let quick_links: Vec<QuickLink> = std::fs::read_to_string(quick_links_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Vec<QuickLink>>(&raw).ok())
+            .filter(|links| !links.is_empty())
+            .unwrap_or_else(default_quick_links);
         Self {
             history,
             bookmarks,
             downloads,
+            quick_links,
+            generation: 1,
             history_dirty: false,
             bookmarks_dirty: false,
             downloads_dirty: false,
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn record_visit(&mut self, url: &str, title: &str) {
@@ -166,6 +226,7 @@ impl Store {
             }
         }
         self.history_dirty = true;
+        self.bump();
     }
 
     /// Refresh the stored title once the page reports it (after load).
@@ -173,6 +234,7 @@ impl Store {
         if title.is_empty() {
             return;
         }
+        let mut changed = false;
         if let Some(entry) = self
             .history
             .iter_mut()
@@ -180,6 +242,7 @@ impl Store {
         {
             entry.title = title.to_owned();
             self.history_dirty = true;
+            changed = true;
         }
         if let Some(entry) = self
             .bookmarks
@@ -188,6 +251,10 @@ impl Store {
         {
             entry.title = title.to_owned();
             self.bookmarks_dirty = true;
+            changed = true;
+        }
+        if changed {
+            self.bump();
         }
     }
 
@@ -204,6 +271,7 @@ impl Store {
         {
             self.bookmarks.remove(index);
             self.bookmarks_dirty = true;
+            self.bump();
             false
         } else {
             self.bookmarks.push(Bookmark {
@@ -212,6 +280,7 @@ impl Store {
                 added: now_unix(),
             });
             self.bookmarks_dirty = true;
+            self.bump();
             true
         }
     }
@@ -221,12 +290,14 @@ impl Store {
         self.bookmarks.retain(|bookmark| bookmark.url != url);
         if self.bookmarks.len() != before {
             self.bookmarks_dirty = true;
+            self.bump();
         }
     }
 
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.history_dirty = true;
+        self.bump();
     }
 
     pub fn remove_history_entry(&mut self, url: &str) {
@@ -234,6 +305,7 @@ impl Store {
         self.history.retain(|entry| entry.url != url);
         if self.history.len() != before {
             self.history_dirty = true;
+            self.bump();
         }
     }
 
@@ -276,9 +348,7 @@ impl Store {
         if query.is_empty() {
             return Vec::new();
         }
-        let matches = |title: &str, url: &str| {
-            title.to_lowercase().contains(&query) || url.to_lowercase().contains(&query)
-        };
+        let matches = |title: &str, url: &str| contains_ci(title, &query) || contains_ci(url, &query);
         let mut out: Vec<Suggestion> = Vec::new();
         for bookmark in &self.bookmarks {
             if out.len() >= limit {

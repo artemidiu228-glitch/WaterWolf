@@ -158,9 +158,42 @@ const FIND_SCRIPT: &str = r#"(function () {
   };
 })();"#;
 
+/// Frame-rate diagnostics enabled with `WATERWOLF_FPS_LOG=1` (printed by
+/// `WATERWOLF_DEBUG_JS=1` as `ww-fps fps=… videos=… playing=…`).
+const FPS_LOG_SCRIPT: &str = r#"(function () {
+  if (window.top !== window) return;
+  var frames = 0;
+  var last = performance.now();
+  function tick(t) {
+    frames++;
+    var dt = t - last;
+    if (dt >= 1000) {
+      var videos = document.querySelectorAll('video');
+      var playing = 0;
+      var muted = 0;
+      for (var i = 0; i < videos.length; i++) {
+        var v = videos[i];
+        if (!v.paused && v.readyState >= 2) playing++;
+        if (v.muted) muted++;
+      }
+      console.log('ww-fps fps=' + Math.round(frames * 1000 / dt) +
+        ' videos=' + videos.length + ' playing=' + playing +
+        ' muted=' + muted + ' host=' + location.host);
+      frames = 0;
+      last = t;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();"#;
+
 pub fn user_scripts() -> Vec<UserScript> {
-    vec![
+    let mut scripts = vec![
         UserScript::new(WEB_ANIMATIONS_SHIM.to_owned(), None),
         UserScript::new(FIND_SCRIPT.to_owned(), None),
-    ]
+    ];
+    if std::env::var_os("WATERWOLF_FPS_LOG").is_some() {
+        scripts.push(UserScript::new(FPS_LOG_SCRIPT.to_owned(), None));
+    }
+    scripts
 }
