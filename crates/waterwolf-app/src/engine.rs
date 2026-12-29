@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,12 +31,11 @@ const ZOOM_STEP: f32 = 1.1;
 const ZOOM_MIN: f32 = 0.3;
 const ZOOM_MAX: f32 = 5.0;
 
-/// Background tabs are unloaded (their engine memory is freed, the tab keeps
-/// its URL, title and favicon) after this much time in the background.
-const AUTO_UNLOAD_AFTER: Duration = Duration::from_secs(120);
-/// Upper bound for simultaneously loaded tabs; older background tabs are
-/// unloaded immediately when a new one goes over the limit.
-const DEFAULT_MAX_LOADED_TABS: usize = 3;
+/// Background tabs stay loaded so switching between them is instant. They
+/// are only unloaded when the whole process working set grows past this
+/// budget (oldest background tabs first). Override with
+/// WATERWOLF_MEMORY_BUDGET_MB; 0 disables the limit.
+const DEFAULT_MEMORY_BUDGET_MB: u64 = 1024;
 
 pub struct Favicon {
     pub texture: TextureHandle,
@@ -790,6 +789,63 @@ impl AppCore {
         self.window.request_redraw();
     }
 
+    /// Working set of this process in bytes (0 when unavailable).
+    fn process_working_set_bytes() -> u64 {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            page_fault_count: u32,
+            peak_working_set_size: usize,
+            working_set_size: usize,
+            quota_peak_paged_pool_usage: usize,
+            quota_paged_pool_usage: usize,
+            quota_peak_non_paged_pool_usage: usize,
+            quota_non_paged_pool_usage: usize,
+            pagefile_usage: usize,
+            peak_pagefile_usage: usize,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut std::ffi::c_void,
+                counters: *mut ProcessMemoryCounters,
+                size: u32,
+            ) -> i32;
+        }
+        let mut counters = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            page_fault_count: 0,
+            peak_working_set_size: 0,
+            working_set_size: 0,
+            quota_peak_paged_pool_usage: 0,
+            quota_paged_pool_usage: 0,
+            quota_peak_non_paged_pool_usage: 0,
+            quota_non_paged_pool_usage: 0,
+            pagefile_usage: 0,
+            peak_pagefile_usage: 0,
+        };
+        let ok = unsafe {
+            K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                &mut counters,
+                std::mem::size_of::<ProcessMemoryCounters>() as u32,
+            )
+        };
+        if ok != 0 {
+            counters.working_set_size as u64
+        } else {
+            0
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
+}
+
     // ── Memory management ─────────────────────────────────────────────────
 
     /// Drop the WebView of a background tab, keeping its URL, title and favicon.
@@ -820,16 +876,24 @@ impl AppCore {
         self.window.request_redraw();
     }
 
-    /// Unload background tabs over the memory budget or idle for too long.
+    /// Unload the oldest background tabs when the process working set is
+    /// over the memory budget. Tabs are never dropped just for being in the
+    /// background, so switching back to a tab keeps its page as it was.
     pub fn auto_unload_tabs(self: &Rc<Self>) -> bool {
-        let max_loaded: usize = std::env::var("WATERWOLF_MAX_LOADED_TABS")
+        let budget_mb: u64 = std::env::var("WATERWOLF_MEMORY_BUDGET_MB")
             .ok()
             .and_then(|value| value.parse().ok())
-            .filter(|value| *value >= 1)
-            .unwrap_or(DEFAULT_MAX_LOADED_TABS);
+            .unwrap_or(DEFAULT_MEMORY_BUDGET_MB);
+        if budget_mb == 0 {
+            return false;
+        }
+        let budget = budget_mb.saturating_mul(1024 * 1024);
+        let working_set = Self::process_working_set_bytes();
+        if working_set <= budget {
+            return false;
+        }
         let to_unload: Vec<usize> = {
             let browser = self.browser.borrow();
-            let now = Instant::now();
             let mut candidates: Vec<(usize, Instant)> = browser
                 .tabs
                 .iter()
@@ -838,20 +902,25 @@ impl AppCore {
                 .map(|(index, tab)| (index, tab.last_active))
                 .collect();
             candidates.sort_by_key(|(_, last_active)| *last_active);
-            let mut loaded = browser
+            let loaded = browser
                 .tabs
                 .iter()
                 .filter(|tab| tab.webview.is_some())
                 .count();
+            if loaded <= 1 {
+                return false;
+            }
+            let per_tab = working_set / loaded as u64;
+            let mut projected = working_set;
+            let mut remaining = loaded;
             let mut to_unload = Vec::new();
-            for (index, last_active) in candidates {
-                if loaded <= 1 {
+            for (index, _) in candidates {
+                if remaining <= 1 || projected <= budget {
                     break;
                 }
-                if loaded > max_loaded || now.duration_since(last_active) >= AUTO_UNLOAD_AFTER {
-                    to_unload.push(index);
-                    loaded -= 1;
-                }
+                to_unload.push(index);
+                remaining -= 1;
+                projected = projected.saturating_sub(per_tab);
             }
             to_unload
         };
@@ -860,18 +929,6 @@ impl AppCore {
             self.unload_tab(index);
         }
         unloaded_any
-    }
-
-    /// Next moment at which a background tab becomes old enough to unload.
-    pub fn next_maintenance_deadline(&self) -> Option<Instant> {
-        let browser = self.browser.borrow();
-        browser
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(index, tab)| *index != browser.active && tab.webview.is_some())
-            .map(|(_, tab)| tab.last_active + AUTO_UNLOAD_AFTER)
-            .min()
     }
 
     /// Ask Windows to page out unused pages of this process (they go to the

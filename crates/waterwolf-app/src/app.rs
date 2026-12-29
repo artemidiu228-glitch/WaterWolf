@@ -502,13 +502,7 @@ impl ApplicationHandler<UserEvent> for App {
             running.trimmed = true;
         }
 
-        let next_trim = (!loading && !running.trimmed).then_some(trim_deadline);
-        let next_unload = core.next_maintenance_deadline();
-        let next = match (next_trim, next_unload) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
-        match next {
+        match (!loading && !running.trimmed).then_some(trim_deadline) {
             Some(deadline) => event_loop.set_control_flow(ControlFlow::WaitUntil(deadline)),
             None => event_loop.set_control_flow(ControlFlow::Wait),
         }
