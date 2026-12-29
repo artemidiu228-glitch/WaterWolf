@@ -447,7 +447,15 @@ impl ApplicationHandler<UserEvent> for App {
         if session_dirty {
             core.save_session();
         }
+        core.sync_downloads();
         core.browser.borrow_mut().store.save_if_dirty();
+        if !core.browser.borrow().downloads_active.is_empty() {
+            core.window.request_redraw();
+        }
+        let pending_save = core.browser.borrow_mut().pending_save.take();
+        if let Some(url) = pending_save {
+            core.start_download(&url);
+        }
         let picker = core.browser.borrow_mut().controls.file_picker.take();
         if let Some(mut picker) = picker {
             let filters: Vec<String> = picker
@@ -713,6 +721,7 @@ fn global_shortcut(key_event: &KeyEvent, modifiers: ModifiersState) -> Option<Ac
             KeyCode::KeyF => return Some(Action::FindOpen),
             KeyCode::KeyD => return Some(Action::ToggleBookmark),
             KeyCode::KeyH => return Some(Action::OpenHistory),
+            KeyCode::KeyJ => return Some(Action::OpenDownloads),
             KeyCode::KeyO if shift => return Some(Action::OpenBookmarks),
             KeyCode::KeyL => return Some(Action::FocusAddressBar),
             KeyCode::KeyR => return Some(Action::Reload),

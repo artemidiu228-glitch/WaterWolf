@@ -14,7 +14,8 @@
   - стартовая страница в стиле Waterwolf: логотип, поиск, быстрые ссылки с настоящими favicon сайтов (загружаются по HTTP и кэшируются в `%LOCALAPPDATA%\Waterwolf\favicons`, пока иконки нет — цветной кружок с буквой) и еле заметные обои — картина «Одинокий волк» Альфреда Вереуш-Ковальского (public domain, `assets/wallpaper/wolves.jpg`): декодируется в фоновом потоке и рисуется под контентом с прозрачностью ~18% и плавным растворением к верху и низу;
   - страницы: контекстное меню (вырезать / копировать / вставить / выделить всё, назад / вперёд / обновить, у ссылки — «Открыть в новой вкладке» и «Копировать ссылку»), элементы форм — выпадающий список `<select>`, диалоги `alert` / `confirm` / `prompt`, выбор файла `<input type=file>` (нативный диалог Windows, мультивыбор и фильтры `accept`), выбор цвета `<input type=color>` (встроенная палитра: 16 готовых цветов, ползунки К/З/С, HEX-превью), ввод текста в поля (включая Unicode-ввод), ссылки `target=_blank` открываются в новой вкладке, полноэкранный режим по запросу страницы (`requestFullscreen` — окно разворачивается на весь экран, F11 выходит);
   - поиск по странице **Ctrl+F**: панелька с полем, счётчиком «N из M», кнопками ↑/↓/×; Enter — следующее совпадение, Shift+Enter — предыдущее, Esc — закрыть; совпадение выделяется и прокручивается в центр экрана;
-  - история и закладки: `%LOCALAPPDATA%\Waterwolf\history.json` и `bookmarks.json`; звёздочка в омнибоксе (Ctrl+D) добавляет/убирает закладку; подсказки в омнибоксе при вводе (★ закладки, часики история; ↑/↓ выбирают, Enter открывает, Esc закрывает список); встроенные страницы `waterwolf://history` (Ctrl+H, с кнопкой «Очистить историю») и `waterwolf://bookmarks` (Ctrl+Shift+O, с удалением закладок), пункты в меню-волке;
+  - история и закладки: `%LOCALAPPDATA%\Waterwolf\history.json` и `bookmarks.json`; звёздочка в омнибоксе (Ctrl+D) добавляет/убирает закладку; подсказки в омнибоксе при вводе (★ закладки, часики история; ↑/↓ выбирают, Enter открывает, Esc закрывает список); встроенная «Библиотека» в духе Firefox: `waterwolf://history` (Ctrl+H), `waterwolf://downloads` (Ctrl+J) и `waterwolf://bookmarks` (Ctrl+Shift+O) — общий каркас с боковой панелью (История / Загрузки / Закладки), строкой поиска в шапке, favicon сайтов, группировкой истории по датам («Сегодня», «Вчера», «Последние 7 дней», «Последние 30 дней», месяцы), кнопкой «Очистить историю», удалением строк ×, статус-строкой «N элементов»; пункты в меню-волке;
+  - загрузки: правый клик по ссылке или картинке → «Сохранить ссылку как…» / «Сохранить изображение как…» — нативный диалог сохранения Windows, фоновая загрузка через WinHTTP с прогрессом, журнал `%LOCALAPPDATA%\Waterwolf\downloads.json`; страница `waterwolf://downloads` (Ctrl+J): прогресс-бар, «Отмена» для активных, «Открыть» / «В папке» и удаление из списка для завершённых; в Servo 0.9 нет embedder-API загрузок, поэтому качает сама оболочка;
   - настройки `waterwolf://settings` (пункт «Настройки» в меню-волке): поисковик по умолчанию — DuckDuckGo, Google, Яндекс, Bing или свой шаблон с `%s`; домашняя страница для кнопки «Домой» (пусто — стартовая страница); хранятся в `%LOCALAPPDATA%\Waterwolf\settings.json`, подсказка в омнибоксе показывает выбранный поисковик;
   - в Servo включены CSS/DOM-возможности, выключенные в 0.9 по умолчанию: `:has()`, `:nth-child(… of …)`, `text-overflow`, `appearance`, `word-break: break-word`, `masking`, `overscroll-behavior`, `scrollbar-styling`/`scrollbar-gutter`, `text-wrap: balance/pretty`, `hyphens`, `text-underline-position`, `text-emphasis`, `shape-outside`, `resize`, `zoom`, `column-rule`, `subgrid`, `@scope`, style queries, `scroll-behavior`, SVG-свойства, `text-box`, `white-space-collapse: preserve-spaces`; DOM: `execCommand`, `FontFace`, IndexedDB, IntersectionObserver, Web Animations, WebGL2, StorageManager, Permissions и др.;
   - статусная строка ссылки, индикатор загрузки, масштаб страницы (Ctrl+±/0), полный экран (F11), «О Waterwolf»;
@@ -62,9 +63,11 @@ crates/waterwolf-app/            приложение (бинарь waterwolf)
   src/controls.rs              элементы форм страницы: <select>, alert/confirm/prompt, контекстное меню
   src/compat.rs                user scripts совместимости (заглушка Web Animations для React-сайтов вроде GitHub) и поиск по странице (__wwFind)
   src/favicons.rs              быстрые ссылки, загрузка/кэш favicon и обои стартовой страницы
-  src/store.rs                 история и закладки (JSON в профиле), подсказки для омнибокса
+  src/store.rs                 история, закладки и журнал загрузок (JSON в профиле), подсказки для омнибокса
   src/settings.rs              настройки (поисковик, домашняя страница) в settings.json
-  src/filedialog.rs            нативный диалог выбора файла (Win32 GetOpenFileNameW)
+  src/download.rs              фоновые загрузки ссылок/картинок (WinHTTP) с прогрессом и отменой
+  src/timeutil.rs              локальное время и форматирование дат/размеров для страниц истории и загрузок
+  src/filedialog.rs            нативные диалоги Windows: выбор файла (GetOpenFileNameW), сохранение (GetSaveFileNameW), открытие/показ в папке
 benchmarks/                    замеры Firefox и Servo
 tools/                         скрипты замеров/скриншотов/перемещения окна
 logo/                          логотип и иконки
@@ -80,7 +83,7 @@ PLAN.md                        план развития
 ## Дальше (этап 1)
 
 - [x] выгрузка фоновых вкладок (главный рычаг по RAM при 10+ вкладках), перетаскивание вкладок, меню вкладки, Ctrl+Shift+T, восстановление сессии при запуске;
-- [x] поиск по странице (Ctrl+F), история и закладки с подсказками в омнибоксе (`waterwolf://history`, `waterwolf://bookmarks`); загрузки — пока нет (в Servo 0.9 нет embedder-API загрузок);
+- [x] поиск по странице (Ctrl+F), история и закладки с подсказками в омнибоксе, «Библиотека» в стиле Firefox (`waterwolf://history`, `waterwolf://downloads`, `waterwolf://bookmarks`) и загрузки ссылок/изображений со страницей загрузок и журналом `downloads.json`;
 - [x] настройки: страница `waterwolf://settings` — поисковик (DuckDuckGo / Google / Яндекс / Bing / свой шаблон) и домашняя страница; тема — пока только тёмная;
 - [x] контекстное меню страницы, диалоги (`<select>`, alert/confirm/prompt), выбор файла (`<input type=file>`), выбор цвета (`<input type=color>`), полноэкранный режим по запросу страницы; HTTP-авторизация и тултипы — пока нет;
 - [x] LTO-сборка (`lto = "thin"`, `codegen-units = 1`, `strip = true` в `[profile.release]`);

@@ -154,7 +154,7 @@ pub fn draw(
         draw_tab_menu(&ctx, &mut browser, actions, width, window_rect.height());
     }
     draw_about(&ctx, &browser, actions);
-    draw_controls(&ctx, &mut browser);
+    draw_controls(&ctx, &mut browser, actions);
 
     let needs_animation = browser
         .active_tab()
@@ -1297,6 +1297,7 @@ fn draw_menu(
                     menu_item(ui, "Вперёд", Some("Alt+→"), actions, Action::Forward);
                     menu_separator(ui);
                     menu_item(ui, "История", Some("Ctrl+H"), actions, Action::OpenHistory);
+                    menu_item(ui, "Загрузки", Some("Ctrl+J"), actions, Action::OpenDownloads);
                     menu_item(
                         ui,
                         "Закладки",
@@ -1594,7 +1595,7 @@ fn select_all(ctx: &egui::Context, id: Id, char_count: usize) {
 
 // ── Page controls (select, context menu, alert/confirm/prompt) ─────────────
 
-fn draw_controls(ctx: &egui::Context, browser: &mut Browser) {
+fn draw_controls(ctx: &egui::Context, browser: &mut Browser, actions: &mut Vec<Action>) {
     if browser.controls.dialog.is_some() {
         draw_dialog(ctx, browser);
     } else if browser.controls.select.is_some() {
@@ -1602,7 +1603,7 @@ fn draw_controls(ctx: &egui::Context, browser: &mut Browser) {
     } else if browser.controls.color_picker.is_some() {
         draw_color_picker(ctx, browser);
     } else if browser.controls.context_menu.is_some() {
-        draw_context_menu(ctx, browser);
+        draw_context_menu(ctx, browser, actions);
     }
 }
 
@@ -1912,7 +1913,7 @@ fn context_action_label(action: ContextMenuAction, _fallback: &str) -> String {
     }
 }
 
-fn draw_context_menu(ctx: &egui::Context, browser: &mut Browser) {
+fn draw_context_menu(ctx: &egui::Context, browser: &mut Browser, actions: &mut Vec<Action>) {
     let Some(menu) = browser.controls.context_menu.take() else {
         return;
     };
@@ -1930,9 +1931,13 @@ fn draw_context_menu(ctx: &egui::Context, browser: &mut Browser) {
             ContextMenuItem::Separator => None,
         })
         .collect();
+    let info = menu.element_info();
+    let link_url = info.link_url.as_ref().map(|url| url.as_str().to_owned());
+    let image_url = info.image_url.as_ref().map(|url| url.as_str().to_owned());
     let width = 248.0;
     let screen = ctx.content_rect();
-    let height = entries.len() as f32 * 30.0 + 16.0;
+    let custom_rows = usize::from(link_url.is_some()) + usize::from(image_url.is_some());
+    let height = (entries.len() + custom_rows) as f32 * 30.0 + 24.0;
     let pos = egui::pos2(
         (browser.content_rect.left() + element.min.x as f32 / ppp)
             .clamp(screen.left() + 4.0, (screen.right() - width - 16.0).max(4.0)),
@@ -1940,6 +1945,8 @@ fn draw_context_menu(ctx: &egui::Context, browser: &mut Browser) {
             .clamp(screen.top() + 4.0, (screen.bottom() - height - 4.0).max(4.0)),
     );
     let mut chosen: Option<ContextMenuAction> = None;
+    let mut save_link = false;
+    let mut save_image = false;
     let area = egui::Area::new(Id::unique("waterwolf-context-menu"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -1957,10 +1964,29 @@ fn draw_context_menu(ctx: &egui::Context, browser: &mut Browser) {
                         None => menu_separator(ui),
                     }
                 }
+                if link_url.is_some() || image_url.is_some() {
+                    menu_separator(ui);
+                }
+                if link_url.is_some() && popup_row(ui, "Сохранить ссылку как…", "", false) {
+                    save_link = true;
+                }
+                if image_url.is_some() && popup_row(ui, "Сохранить изображение как…", "", false) {
+                    save_image = true;
+                }
             });
         });
     browser.controls.rect = area.response.rect;
-    if let Some(action) = chosen {
+    if save_link {
+        menu.dismiss();
+        if let Some(url) = link_url {
+            actions.push(Action::SaveLink(url));
+        }
+    } else if save_image {
+        menu.dismiss();
+        if let Some(url) = image_url {
+            actions.push(Action::SaveImage(url));
+        }
+    } else if let Some(action) = chosen {
         menu.select(action);
     } else if ctx.input(|i| i.pointer.any_pressed()) {
         let pointer = ctx.input(|i| i.pointer.interact_pos());
@@ -2237,179 +2263,712 @@ fn draw_internal_page(
         draw_settings_page(ui, browser, actions, rect);
         return;
     }
-    let is_history = page == "history";
-    let rows: Vec<(bool, String, String)> = if is_history {
-        let mut entries: Vec<&crate::store::HistoryEntry> =
-            browser.store.history.iter().collect();
-        entries.sort_by(|a, b| b.last_visit.cmp(&a.last_visit));
-        entries
-            .into_iter()
-            .map(|entry| {
-                (
-                    false,
-                    if entry.title.is_empty() {
-                        entry.url.clone()
-                    } else {
-                        entry.title.clone()
-                    },
-                    entry.url.clone(),
-                )
-            })
-            .collect()
+    draw_library_page(ui, ctx, browser, actions, rect, page);
+}
+
+// ── Firefox-style Library pages (history / downloads / bookmarks) ─────────
+
+#[derive(Clone)]
+struct LibraryRow {
+    title: String,
+    url: String,
+    meta: String,
+    group: Option<String>,
+    host: Option<String>,
+    download_id: Option<u64>,
+    download_state: String,
+    download_received: u64,
+    download_total: u64,
+    download_error: String,
+}
+
+fn library_host(url: &str) -> Option<String> {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(|host| host.to_ascii_lowercase()))
+}
+
+/// URL without the scheme, percent-escapes decoded for readability.
+fn library_link(url: &str) -> String {
+    let stripped = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    let bytes = stripped.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let Ok(value) = u8::from_str_radix(&stripped[index + 1..index + 3], 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn plural_elements(count: usize) -> String {
+    let word = match count % 10 {
+        1 if count % 100 != 11 => "элемент",
+        2..=4 if !(12..=14).contains(&(count % 100)) => "элемента",
+        _ => "элементов",
+    };
+    format!("{count} {word}")
+}
+
+fn plural_elements_of(count: usize) -> String {
+    let word = if count % 10 == 1 && count % 100 != 11 {
+        "элемента"
     } else {
-        browser
-            .store
-            .bookmarks
-            .iter()
-            .rev()
-            .map(|bookmark| {
-                (
-                    true,
-                    if bookmark.title.is_empty() {
-                        bookmark.url.clone()
-                    } else {
-                        bookmark.title.clone()
-                    },
-                    bookmark.url.clone(),
-                )
-            })
-            .collect()
+        "элементов"
+    };
+    format!("{count} {word}")
+}
+
+fn chip_color(host: &str) -> Color32 {
+    const COLORS: [Color32; 8] = [
+        Color32::from_rgb(0x3d, 0x6f, 0xb5),
+        Color32::from_rgb(0x2f, 0x8a, 0x6e),
+        Color32::from_rgb(0x9a, 0x5a, 0xb5),
+        Color32::from_rgb(0xc0, 0x6a, 0x2e),
+        Color32::from_rgb(0x3a, 0x8a, 0xb0),
+        Color32::from_rgb(0xb0, 0x4a, 0x5a),
+        Color32::from_rgb(0x5a, 0x7a, 0x3a),
+        Color32::from_rgb(0x6a, 0x6a, 0x8a),
+    ];
+    let hash = host.bytes().fold(0u32, |acc, byte| acc.wrapping_mul(31).wrapping_add(byte as u32));
+    COLORS[(hash as usize) % COLORS.len()]
+}
+
+fn draw_icon_download(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    painter.line_segment([pos2(c.x, c.y - 6.0), pos2(c.x, c.y + 2.0)], stroke);
+    painter.line_segment([pos2(c.x - 3.5, c.y - 1.5), pos2(c.x, c.y + 2.0)], stroke);
+    painter.line_segment([pos2(c.x + 3.5, c.y - 1.5), pos2(c.x, c.y + 2.0)], stroke);
+    painter.line_segment([pos2(c.x - 5.5, c.y + 6.0), pos2(c.x + 5.5, c.y + 6.0)], stroke);
+}
+
+fn draw_library_search_icon(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    painter.circle_stroke(pos2(c.x - 1.0, c.y - 1.0), 4.5, stroke);
+    painter.line_segment([pos2(c.x + 2.4, c.y + 2.4), pos2(c.x + 5.5, c.y + 5.5)], stroke);
+}
+
+fn draw_favicon_or_chip(painter: &Painter, center: Pos2, host: &str, texture: Option<egui::TextureHandle>) {
+    if let Some(texture) = texture {
+        let size = texture.resolution_vec2();
+        let side = 18.0_f32.max(size.x.min(20.0));
+        let scale = side / size.x.max(size.y).max(1.0);
+        let rect = Rect::from_center_size(center, size * scale);
+        painter.image(texture.id(), rect, uv_full(), Color32::WHITE);
+        return;
+    }
+    let rect = Rect::from_center_size(center, vec2(20.0, 20.0));
+    painter.rect_filled(rect, CornerRadius::same(5), chip_color(host));
+    let letter = host
+        .chars()
+        .find(|ch| ch.is_alphanumeric())
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_else(|| "•".to_owned());
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        letter,
+        theme::font_semibold(11.0),
+        Color32::WHITE,
+    );
+}
+
+fn library_text_button(ui: &Ui, rect: Rect, id: Id, label: &str, enabled: bool) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.hovered() && enabled;
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(7), theme::overlay(24));
+    }
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::font_semibold(12.0),
+        if !enabled {
+            theme::TEXT_FAINT
+        } else if hovered {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+    resp.clicked() && enabled
+}
+
+fn draw_library_page(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    browser: &mut Browser,
+    actions: &mut Vec<Action>,
+    rect: Rect,
+    page: &str,
+) {
+    if browser.library_query_page != page {
+        browser.library_query.clear();
+        browser.library_query_page = page.to_owned();
+    }
+    let mut query = std::mem::take(&mut browser.library_query);
+    let painter = ui.painter().with_clip_rect(rect);
+    let page_bg = Color32::from_rgb(0x16, 0x1a, 0x24);
+    painter.rect_filled(rect, 0.0, page_bg);
+
+    let is_history = page == "history";
+    let is_bookmarks = page == "bookmarks";
+    let is_downloads = page == "downloads";
+    let (title, hint, empty_title, empty_hint) = if is_history {
+        (
+            "История",
+            "Поиск в истории",
+            "Нет элементов истории",
+            "Страницы, которые вы открываете, появятся здесь.",
+        )
+    } else if is_bookmarks {
+        (
+            "Закладки",
+            "Поиск в закладках",
+            "Нет закладок",
+            "Звёздочка в адресной строке или Ctrl+D добавляет страницу в закладки.",
+        )
+    } else {
+        (
+            "Загрузки",
+            "Поиск в загрузках",
+            "Нет загрузок",
+            "Сохранить ссылку или изображение можно через контекстное меню страницы.",
+        )
     };
 
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        let painter = ui.painter().clone();
-        draw_vertical_gradient(&painter, rect, theme::START_TOP, theme::START_BOTTOM);
-        let max_w = 920.0_f32.min(rect.width() - 48.0);
-        let pad = ((rect.width() - max_w) / 2.0).max(24.0);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
-                    ui.vertical(|ui| {
-                        ui.set_width(max_w);
-                        ui.add_space(26.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(if is_history { "История" } else { "Закладки" })
-                                    .font(theme::font_display(26.0))
-                                    .color(theme::TEXT),
-                            );
-                            if is_history && !rows.is_empty() {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if text_button(ui, "Очистить историю", 150.0) {
-                                            actions.push(Action::ClearHistory);
-                                        }
-                                    },
-                                );
-                            }
-                        });
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(if is_history {
-                                "Посещённые страницы. Нажмите на строку, чтобы открыть."
-                            } else {
-                                "Сохранённые страницы. Нажмите на строку, чтобы открыть."
-                            })
-                            .font(theme::font(12.5))
-                            .color(theme::TEXT_MUTED),
-                        );
-                        ui.add_space(12.0);
-                        if rows.is_empty() {
-                            ui.add_space(18.0);
-                            ui.label(
-                                egui::RichText::new(if is_history {
-                                    "История пуста — сайты, которые вы открываете, появятся здесь."
-                                } else {
-                                    "Закладок пока нет — нажмите звёздочку в адресной строке или Ctrl+D, чтобы добавить страницу."
-                                })
-                                .font(theme::font(14.0))
-                                .color(theme::TEXT_MUTED),
+    // Toolbar
+    let toolbar_h = 48.0;
+    let toolbar = Rect::from_min_size(rect.min, vec2(rect.width(), toolbar_h));
+    painter.rect_filled(toolbar, 0.0, theme::BG_TOOLBAR);
+    painter.line_segment(
+        [pos2(rect.left(), toolbar.bottom() - 0.5), pos2(rect.right(), toolbar.bottom() - 0.5)],
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+    );
+    let icon_center = pos2(rect.left() + 28.0, toolbar.center().y);
+    if is_history {
+        draw_icon_history(&painter, icon_center, theme::TEXT_MUTED);
+    } else if is_bookmarks {
+        draw_icon_star(&painter, icon_center, theme::TEXT_MUTED, false);
+    } else {
+        draw_icon_download(&painter, icon_center, theme::TEXT_MUTED);
+    }
+    painter.text(
+        pos2(rect.left() + 46.0, toolbar.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        theme::font_semibold(15.0),
+        theme::TEXT,
+    );
+
+    // Search box (right side of the toolbar)
+    let search_w = 280.0;
+    let search_rect = Rect::from_center_size(
+        pos2(rect.right() - 16.0 - search_w / 2.0, toolbar.center().y),
+        vec2(search_w, 30.0),
+    );
+    let search_id = Id::unique("waterwolf-library-search");
+    let focused = ctx.memory(|memory| memory.has_focus(search_id));
+    painter.rect_filled(search_rect, CornerRadius::same(15), theme::BG_OMNIBOX);
+    painter.rect_stroke(
+        search_rect,
+        CornerRadius::same(15),
+        Stroke::new(
+            1.0,
+            if focused {
+                theme::BORDER_FOCUS
+            } else {
+                theme::BORDER_SUBTLE
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    draw_library_search_icon(&painter, pos2(search_rect.left() + 16.0, search_rect.center().y), theme::TEXT_FAINT);
+    let edit_rect = Rect::from_min_max(
+        pos2(search_rect.left() + 30.0, search_rect.top() + 2.0),
+        pos2(search_rect.right() - 28.0, search_rect.bottom() - 2.0),
+    );
+    let edit = egui::TextEdit::singleline(&mut query)
+        .id(search_id)
+        .frame(egui::Frame::NONE)
+        .margin(Margin::symmetric(0, 0))
+        .font(theme::font(13.0))
+        .text_color(theme::TEXT)
+        .hint_text(hint)
+        .desired_width(edit_rect.width());
+    ui.put(edit_rect, edit);
+    if !query.is_empty() {
+        let clear_rect = Rect::from_center_size(
+            pos2(search_rect.right() - 16.0, search_rect.center().y),
+            vec2(22.0, 22.0),
+        );
+        let clear = ui.interact(clear_rect, Id::unique("waterwolf-library-clear"), Sense::click());
+        if clear.hovered() {
+            ui.painter().rect_filled(clear_rect, CornerRadius::same(11), theme::overlay(24));
+        }
+        ui.painter().text(
+            clear_rect.center(),
+            Align2::CENTER_CENTER,
+            "×",
+            theme::font(13.0),
+            theme::TEXT_MUTED,
+        );
+        if clear.clicked() {
+            query.clear();
+            ui.memory_mut(|memory| memory.request_focus(search_id));
+        }
+    }
+
+    // "Очистить историю" button (history only)
+    if is_history && !browser.store.history.is_empty() {
+        let clear_btn = Rect::from_min_size(
+            pos2(search_rect.left() - 12.0 - 150.0, toolbar.center().y - 15.0),
+            vec2(150.0, 30.0),
+        );
+        if library_text_button(ui, clear_btn, Id::unique("waterwolf-library-clear-history"), "Очистить историю", true) {
+            actions.push(Action::ClearHistory);
+        }
+    }
+
+    // Sidebar
+    let sidebar_w = 208.0;
+    let body_top = toolbar.bottom() + 1.0;
+    let sidebar = Rect::from_min_max(pos2(rect.left(), body_top), pos2(rect.left() + sidebar_w, rect.bottom()));
+    painter.rect_filled(sidebar, 0.0, Color32::from_rgb(0x13, 0x17, 0x20));
+    painter.line_segment(
+        [pos2(sidebar.right() - 0.5, sidebar.top()), pos2(sidebar.right() - 0.5, sidebar.bottom())],
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+    );
+    let entries: [(&str, &str, Action); 3] = [
+        ("history", "История", Action::OpenHistory),
+        ("downloads", "Загрузки", Action::OpenDownloads),
+        ("bookmarks", "Закладки", Action::OpenBookmarks),
+    ];
+    for (index, (key, label, action)) in entries.iter().enumerate() {
+        let item_rect = Rect::from_min_size(
+            pos2(sidebar.left() + 8.0, sidebar.top() + 10.0 + index as f32 * 40.0),
+            vec2(sidebar.width() - 16.0, 36.0),
+        );
+        let selected = *key == page;
+        let resp = ui.interact(item_rect, Id::unique(("waterwolf-library-nav", *key)), Sense::click());
+        if selected {
+            ui.painter().rect_filled(item_rect, CornerRadius::same(8), theme::overlay(24));
+        } else if resp.hovered() {
+            ui.painter().rect_filled(item_rect, CornerRadius::same(8), theme::overlay(12));
+        }
+        let color = if selected {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        };
+        let c = pos2(item_rect.left() + 22.0, item_rect.center().y);
+        match *key {
+            "history" => draw_icon_history(ui.painter(), c, if selected { theme::ACCENT } else { color }),
+            "bookmarks" => draw_icon_star(ui.painter(), c, if selected { theme::ACCENT } else { color }, selected),
+            _ => draw_icon_download(ui.painter(), c, if selected { theme::ACCENT } else { color }),
+        }
+        ui.painter().text(
+            pos2(item_rect.left() + 42.0, item_rect.center().y),
+            Align2::LEFT_CENTER,
+            *label,
+            if selected {
+                theme::font_semibold(13.5)
+            } else {
+                theme::font(13.5)
+            },
+            color,
+        );
+        if resp.clicked() && !selected {
+            actions.push(action.clone());
+        }
+    }
+
+    // Rows
+    let now = crate::timeutil::now_local();
+    let needle = query.trim().to_lowercase();
+    let matches = |title: &str, url: &str| {
+        needle.is_empty()
+            || title.to_lowercase().contains(&needle)
+            || url.to_lowercase().contains(&needle)
+    };
+    let mut rows: Vec<LibraryRow> = Vec::new();
+    if is_history {
+        let mut entries: Vec<&crate::store::HistoryEntry> = browser.store.history.iter().collect();
+        entries.sort_by(|a, b| b.last_visit.cmp(&a.last_visit));
+        let mut last_group = String::new();
+        for entry in entries {
+            let title = if entry.title.is_empty() {
+                entry.url.clone()
+            } else {
+                entry.title.clone()
+            };
+            if !matches(&title, &entry.url) {
+                continue;
+            }
+            let group = crate::timeutil::HistoryGroup::of(entry.last_visit, &now);
+            let label = group.label(entry.last_visit);
+            let header = if label != last_group {
+                last_group = label.clone();
+                Some(label)
+            } else {
+                None
+            };
+            let meta = match group {
+                crate::timeutil::HistoryGroup::Today | crate::timeutil::HistoryGroup::Yesterday => {
+                    crate::timeutil::format_time(entry.last_visit)
+                },
+                _ => crate::timeutil::format_date(entry.last_visit),
+            };
+            rows.push(LibraryRow {
+                title,
+                url: entry.url.clone(),
+                meta,
+                group: header,
+                host: library_host(&entry.url),
+                download_id: None,
+                download_state: String::new(),
+                download_received: 0,
+                download_total: 0,
+                download_error: String::new(),
+            });
+        }
+    } else if is_bookmarks {
+        let mut entries: Vec<&crate::store::Bookmark> = browser.store.bookmarks.iter().collect();
+        entries.sort_by(|a, b| b.added.cmp(&a.added));
+        for bookmark in entries {
+            let title = if bookmark.title.is_empty() {
+                bookmark.url.clone()
+            } else {
+                bookmark.title.clone()
+            };
+            if !matches(&title, &bookmark.url) {
+                continue;
+            }
+            rows.push(LibraryRow {
+                title,
+                url: bookmark.url.clone(),
+                meta: crate::timeutil::format_date(bookmark.added),
+                group: None,
+                host: library_host(&bookmark.url),
+                download_id: None,
+                download_state: String::new(),
+                download_received: 0,
+                download_total: 0,
+                download_error: String::new(),
+            });
+        }
+    } else {
+        let mut entries: Vec<&crate::store::DownloadEntry> = browser.store.downloads.iter().collect();
+        entries.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
+        for entry in entries {
+            let title = if entry.filename.is_empty() {
+                entry.url.clone()
+            } else {
+                entry.filename.clone()
+            };
+            if !matches(&title, &entry.url) {
+                continue;
+            }
+            rows.push(LibraryRow {
+                title,
+                url: entry.url.clone(),
+                meta: crate::timeutil::format_time(entry.started),
+                group: None,
+                host: library_host(&entry.url),
+                download_id: Some(entry.id),
+                download_state: entry.state.clone(),
+                download_received: entry.received,
+                download_total: entry.total,
+                download_error: entry.error.clone(),
+            });
+        }
+    }
+    let total_rows = rows.len();
+
+    let main_rect = Rect::from_min_max(pos2(sidebar.right() + 1.0, body_top), rect.max);
+    let footer_h = 26.0;
+    let list_rect = Rect::from_min_max(main_rect.min, pos2(main_rect.right(), main_rect.bottom() - footer_h));
+    let icons = &mut browser.start_icons;
+    if rows.is_empty() {
+        let center = pos2(list_rect.center().x, list_rect.top() + 140.0);
+        let (head, sub) = if !needle.is_empty() {
+            ("Ничего не найдено", "Попробуйте изменить запрос.")
+        } else {
+            (empty_title, empty_hint)
+        };
+        painter.text(center, Align2::CENTER_CENTER, head, theme::font_semibold(15.0), theme::TEXT_MUTED);
+        painter.text(
+            pos2(center.x, center.y + 24.0),
+            Align2::CENTER_CENTER,
+            sub,
+            theme::font(12.5),
+            theme::TEXT_FAINT,
+        );
+    } else {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
+            ui.set_clip_rect(list_rect);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(6.0);
+                    let row_h = if is_downloads { 58.0 } else { 52.0 };
+                    for (index, row) in rows.iter().enumerate() {
+                        if let Some(group) = &row.group {
+                            let (group_rect, _) =
+                                ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                            ui.painter().text(
+                                pos2(group_rect.left() + 18.0, group_rect.center().y + 4.0),
+                                Align2::LEFT_CENTER,
+                                group,
+                                theme::font_semibold(12.5),
+                                theme::TEXT_MUTED,
                             );
                         }
-                        for (is_bookmark, title, url) in &rows {
-                            let (row_rect, resp) = ui
-                                .allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    row_rect,
-                                    CornerRadius::same(8),
-                                    theme::overlay(14),
-                                );
-                            }
-                            let icon_center = pos2(row_rect.left() + 22.0, row_rect.center().y);
-                            if *is_bookmark {
-                                draw_icon_star(ui.painter(), icon_center, theme::ACCENT, true);
-                            } else {
-                                draw_icon_history(ui.painter(), icon_center, theme::TEXT_MUTED);
-                            }
-                            let title_galley = ellipsized(
-                                ui.painter(),
-                                title,
-                                theme::font(14.0),
-                                theme::TEXT,
-                                row_rect.width() - 120.0,
-                            );
-                            ui.painter().galley(
-                                pos2(row_rect.left() + 44.0, row_rect.top() + 8.0),
-                                title_galley,
-                                theme::TEXT,
-                            );
-                            let url_galley = ellipsized(
-                                ui.painter(),
-                                url,
-                                theme::font(12.0),
-                                theme::TEXT_MUTED,
-                                row_rect.width() - 120.0,
-                            );
-                            ui.painter().galley(
-                                pos2(row_rect.left() + 44.0, row_rect.top() + 28.0),
-                                url_galley,
-                                theme::TEXT_MUTED,
-                            );
-                            if *is_bookmark {
-                                let remove_rect = Rect::from_center_size(
-                                    pos2(row_rect.right() - 26.0, row_rect.center().y),
-                                    vec2(28.0, 28.0),
-                                );
-                                let remove_response = ui
-                                    .interact(
-                                        remove_rect,
-                                        Id::unique(("waterwolf-remove-bookmark", url.as_str())),
-                                        Sense::click(),
-                                    )
-                                    .on_hover_text("Удалить закладку");
-                                if remove_response.hovered() {
-                                    ui.painter().rect_filled(
-                                        remove_rect,
-                                        CornerRadius::same(6),
-                                        theme::overlay(24),
+                        let (row_rect, resp) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                        let row_rect = row_rect.shrink2(vec2(8.0, 0.0));
+                        let hovered = resp.hovered();
+                        if hovered {
+                            ui.painter().rect_filled(row_rect, CornerRadius::same(8), theme::overlay(14));
+                        }
+                        let texture = row
+                            .host
+                            .as_deref()
+                            .and_then(|host| icons.host_icon(ctx, host));
+                        draw_favicon_or_chip(
+                            ui.painter(),
+                            pos2(row_rect.left() + 22.0, row_rect.center().y),
+                            row.host.as_deref().unwrap_or(""),
+                            texture,
+                        );
+
+                        let right_reserve = if is_downloads { 190.0 } else { 96.0 };
+                        let text_w = (row_rect.width() - 48.0 - right_reserve).max(120.0);
+                        let title_color = if is_downloads && row.download_state == "failed" {
+                            theme::TEXT_MUTED
+                        } else {
+                            theme::TEXT
+                        };
+                        let title_galley = ellipsized(
+                            ui.painter(),
+                            &row.title,
+                            theme::font(13.5),
+                            title_color,
+                            text_w,
+                        );
+                        ui.painter().galley(
+                            pos2(row_rect.left() + 46.0, row_rect.top() + 9.0),
+                            title_galley,
+                            title_color,
+                        );
+                        let link_galley = ellipsized(
+                            ui.painter(),
+                            &library_link(&row.url),
+                            theme::font(12.0),
+                            theme::TEXT_MUTED,
+                            text_w,
+                        );
+                        ui.painter().galley(
+                            pos2(row_rect.left() + 46.0, row_rect.top() + 29.0),
+                            link_galley,
+                            theme::TEXT_MUTED,
+                        );
+
+                        if is_downloads {
+                            let id = row.download_id.unwrap_or(0);
+                            let state = row.download_state.as_str();
+                            let status_x = row_rect.left() + 46.0;
+                            let status_y = row_rect.top() + 46.0;
+                            if state == "active" {
+                                let bar_w = 150.0;
+                                let track = Rect::from_min_size(pos2(status_x, status_y), vec2(bar_w, 4.0));
+                                ui.painter().rect_filled(track, CornerRadius::same(2), theme::overlay(26));
+                                let fraction = if row.download_total > 0 {
+                                    (row.download_received as f32 / row.download_total as f32).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                if fraction > 0.0 {
+                                    let fill = Rect::from_min_size(
+                                        track.min,
+                                        vec2((bar_w * fraction).max(2.0), 4.0),
                                     );
+                                    ui.painter().rect_filled(fill, CornerRadius::same(2), theme::ACCENT);
                                 }
+                                let label = if row.download_total > 0 {
+                                    format!(
+                                        "{} из {}",
+                                        crate::timeutil::format_size(row.download_received),
+                                        crate::timeutil::format_size(row.download_total)
+                                    )
+                                } else {
+                                    format!("Загрузка… {}", crate::timeutil::format_size(row.download_received))
+                                };
                                 ui.painter().text(
-                                    remove_rect.center(),
-                                    Align2::CENTER_CENTER,
-                                    "×",
-                                    theme::font(13.0),
+                                    pos2(status_x + bar_w + 10.0, status_y + 1.0),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    theme::font(11.5),
                                     theme::TEXT_MUTED,
                                 );
-                                if remove_response.clicked() {
-                                    actions.push(Action::RemoveBookmark(url.clone()));
-                                } else if resp.clicked() {
-                                    actions.push(Action::Navigate(url.clone()));
+                            } else {
+                                let (label, color) = match state {
+                                    "done" => (
+                                        format!("Готово · {}", crate::timeutil::format_size(row.download_total.max(row.download_received))),
+                                        theme::TEXT_MUTED,
+                                    ),
+                                    "failed" => (
+                                        if row.download_error.is_empty() {
+                                            "Ошибка загрузки".to_owned()
+                                        } else {
+                                            format!("Ошибка: {}", row.download_error)
+                                        },
+                                        theme::DANGER,
+                                    ),
+                                    _ => ("Отменено".to_owned(), theme::TEXT_FAINT),
+                                };
+                                let galley = ellipsized(ui.painter(), &label, theme::font(11.5), color, text_w);
+                                ui.painter().galley(pos2(status_x, status_y - 8.0), galley, color);
+                            }
+                            let delete_rect = Rect::from_center_size(
+                                pos2(row_rect.right() - 22.0, row_rect.center().y),
+                                vec2(28.0, 28.0),
+                            );
+                            let delete = ui.interact(
+                                delete_rect,
+                                Id::unique(("waterwolf-library-delete", page, id)),
+                                Sense::click(),
+                            );
+                            if delete.hovered() {
+                                ui.painter().rect_filled(delete_rect, CornerRadius::same(6), theme::overlay(24));
+                            }
+                            ui.painter().text(
+                                delete_rect.center(),
+                                Align2::CENTER_CENTER,
+                                "×",
+                                theme::font(13.0),
+                                theme::TEXT_MUTED,
+                            );
+                            let mut handled = false;
+                            if state == "done" {
+                                let open_rect = Rect::from_center_size(
+                                    pos2(delete_rect.left() - 42.0, row_rect.center().y),
+                                    vec2(72.0, 26.0),
+                                );
+                                if library_text_button(ui, open_rect, Id::unique(("waterwolf-dl-open", id)), "Открыть", true) {
+                                    actions.push(Action::OpenDownload(id));
+                                    handled = true;
+                                }
+                                let folder_rect = Rect::from_center_size(
+                                    pos2(open_rect.left() - 42.0, row_rect.center().y),
+                                    vec2(78.0, 26.0),
+                                );
+                                if library_text_button(ui, folder_rect, Id::unique(("waterwolf-dl-reveal", id)), "В папке", true) {
+                                    actions.push(Action::RevealDownload(id));
+                                    handled = true;
+                                }
+                            } else if state == "active" {
+                                let cancel_rect = Rect::from_center_size(
+                                    pos2(delete_rect.left() - 42.0, row_rect.center().y),
+                                    vec2(72.0, 26.0),
+                                );
+                                if library_text_button(ui, cancel_rect, Id::unique(("waterwolf-dl-cancel", id)), "Отмена", true) {
+                                    actions.push(Action::CancelDownload(id));
+                                    handled = true;
+                                }
+                            }
+                            if delete.clicked() {
+                                if state == "active" {
+                                    actions.push(Action::CancelDownload(id));
+                                } else {
+                                    actions.push(Action::RemoveDownload(id));
+                                }
+                            } else if !handled && resp.clicked() && state == "done" {
+                                actions.push(Action::OpenDownload(id));
+                            }
+                        } else {
+                            ui.painter().text(
+                                pos2(row_rect.right() - 44.0, row_rect.center().y),
+                                Align2::RIGHT_CENTER,
+                                &row.meta,
+                                theme::font(12.0),
+                                theme::TEXT_FAINT,
+                            );
+                            let delete_rect = Rect::from_center_size(
+                                pos2(row_rect.right() - 22.0, row_rect.center().y),
+                                vec2(28.0, 28.0),
+                            );
+                            let delete = ui.interact(
+                                delete_rect,
+                                Id::unique(("waterwolf-library-delete", page, index)),
+                                Sense::click(),
+                            );
+                            if delete.hovered() {
+                                ui.painter().rect_filled(delete_rect, CornerRadius::same(6), theme::overlay(24));
+                            }
+                            ui.painter().text(
+                                delete_rect.center(),
+                                Align2::CENTER_CENTER,
+                                "×",
+                                theme::font(13.0),
+                                theme::TEXT_MUTED,
+                            );
+                            if delete.clicked() {
+                                if is_bookmarks {
+                                    actions.push(Action::RemoveBookmark(row.url.clone()));
+                                } else {
+                                    actions.push(Action::RemoveHistoryEntry(row.url.clone()));
                                 }
                             } else if resp.clicked() {
-                                actions.push(Action::Navigate(url.clone()));
+                                actions.push(Action::Navigate(row.url.clone()));
                             }
                         }
-                        ui.add_space(30.0);
-                    });
+                    }
+                    ui.add_space(12.0);
                 });
-            });
-    });
-    let _ = ctx;
+        });
+    }
+
+    // Footer status bar
+    let footer = Rect::from_min_max(pos2(main_rect.left(), main_rect.bottom() - footer_h), main_rect.max);
+    painter.rect_filled(footer, 0.0, Color32::from_rgb(0x12, 0x16, 0x1f));
+    painter.line_segment(
+        [pos2(footer.left(), footer.top() + 0.5), pos2(footer.right(), footer.top() + 0.5)],
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+    );
+    painter.text(
+        pos2(footer.left() + 16.0, footer.center().y),
+        Align2::LEFT_CENTER,
+        if needle.is_empty() {
+            plural_elements(total_rows)
+        } else {
+            format!("{} из {}", plural_elements(total_rows), plural_elements_of(rows_total_hint(page, browser)))
+        },
+        theme::font(11.5),
+        theme::TEXT_FAINT,
+    );
+
+    browser.library_query = query;
+}
+
+fn rows_total_hint(page: &str, browser: &Browser) -> usize {
+    match page {
+        "history" => browser.store.history.len(),
+        "bookmarks" => browser.store.bookmarks.len(),
+        _ => browser.store.downloads.len(),
+    }
 }
 
 // ── Extra painter icons ───────────────────────────────────────────────────

@@ -159,3 +159,187 @@ pub fn pick_files(
 ) -> Option<Vec<PathBuf>> {
     None
 }
+
+#[cfg(target_os = "windows")]
+pub fn pick_save_path(window: &Window, suggested_name: &str) -> Option<PathBuf> {
+    use std::ffi::c_void;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: u32,
+        hwnd_owner: *mut c_void,
+        h_instance: *mut c_void,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: *const c_void,
+        lp_template_name: *const u16,
+        pv_reserved: *mut c_void,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+
+    #[link(name = "comdlg32")]
+    unsafe extern "system" {
+        fn GetSaveFileNameW(ofn: *mut OpenFileNameW) -> i32;
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let mut filter: Vec<u16> = Vec::new();
+    filter.extend(wide("Все файлы (*.*)"));
+    filter.extend(wide("*.*"));
+    filter.push(0);
+
+    let mut buffer = vec![0u16; 32768];
+    for (slot, unit) in suggested_name.encode_utf16().take(buffer.len() - 1).enumerate() {
+        buffer[slot] = unit;
+    }
+    let initial_dir = std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join("Downloads"))
+        .filter(|dir| dir.is_dir())
+        .map(|dir| wide(&dir.to_string_lossy()));
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: match window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as *mut c_void,
+            _ => std::ptr::null_mut(),
+        },
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: buffer.as_mut_ptr(),
+        n_max_file: buffer.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: initial_dir
+            .as_ref()
+            .map_or(std::ptr::null(), |dir| dir.as_ptr()),
+        lpstr_title: std::ptr::null(),
+        flags: 0x0008_0000 // OFN_EXPLORER
+            | 0x0000_0002 // OFN_OVERWRITEPROMPT
+            | 0x0000_0800 // OFN_PATHMUSTEXIST
+            | 0x0000_0008 // OFN_NOCHANGEDIR
+            | 0x0000_0004, // OFN_HIDEREADONLY
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&unit| unit == 0)?;
+    let path = String::from_utf16_lossy(&buffer[..end]);
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_save_path(_window: &Window, _suggested_name: &str) -> Option<PathBuf> {
+    None
+}
+
+/// Open a file with the system's default application.
+#[cfg(target_os = "windows")]
+pub fn open_path(path: &str) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            verb: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let verb = wide("open");
+    let file = wide(path);
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    result > 32
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn open_path(_path: &str) -> bool {
+    false
+}
+
+/// Show a file selected in Windows Explorer.
+#[cfg(target_os = "windows")]
+pub fn reveal_path(path: &str) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            verb: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> isize;
+    }
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    let verb = wide("open");
+    let explorer = wide("explorer.exe");
+    let parameters = wide(&format!("/select,\"{path}\""));
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            explorer.as_ptr(),
+            parameters.as_ptr(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    result > 32
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn reveal_path(_path: &str) -> bool {
+    false
+}

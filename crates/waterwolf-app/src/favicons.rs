@@ -70,7 +70,7 @@ fn cache_dir() -> PathBuf {
 }
 
 fn cache_path(host: &str) -> PathBuf {
-    cache_dir().join(format!("{host}.png"))
+    cache_dir().join(format!("{}.png", host.replace(':', "_")))
 }
 
 fn is_quick_link_host(host: &str) -> bool {
@@ -83,6 +83,9 @@ fn is_quick_link_host(host: &str) -> bool {
 pub struct StartIcons {
     textures: HashMap<&'static str, egui::TextureHandle>,
     requested: HashSet<&'static str>,
+    host_textures: HashMap<String, egui::TextureHandle>,
+    host_requested: HashSet<String>,
+    host_fetches: usize,
     wallpaper: Option<egui::TextureHandle>,
     wallpaper_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
     wake: EventLoopProxy<UserEvent>,
@@ -93,6 +96,9 @@ impl StartIcons {
         Self {
             textures: HashMap::new(),
             requested: HashSet::new(),
+            host_textures: HashMap::new(),
+            host_requested: HashSet::new(),
+            host_fetches: 0,
             wallpaper: None,
             wallpaper_rx: None,
             wake,
@@ -158,6 +164,40 @@ impl StartIcons {
                 .name(format!("favicon-{}", link.name))
                 .spawn(move || {
                     if fetch_and_cache(&host) {
+                        let _ = wake.send_event(UserEvent::Repaint);
+                    }
+                });
+        }
+        None
+    }
+
+    /// Favicon of an arbitrary site host (history, bookmarks, downloads
+    /// pages): from memory, the disk cache, or fetched in the background.
+    /// Only a limited number of network requests is made per session.
+    pub fn host_icon(&mut self, ctx: &egui::Context, host: &str) -> Option<egui::TextureHandle> {
+        if let Some(texture) = self.host_textures.get(host) {
+            return Some(texture.clone());
+        }
+        if let Ok(bytes) = std::fs::read(cache_path(host)) {
+            if let Some(image) = decode_icon(&bytes) {
+                let texture = ctx.load_texture(
+                    format!("site-icon-{host}"),
+                    image,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.host_textures.insert(host.to_owned(), texture.clone());
+                return Some(texture);
+            }
+        }
+        if !self.host_requested.contains(host) && self.host_fetches < 32 {
+            self.host_requested.insert(host.to_owned());
+            self.host_fetches += 1;
+            let host_owned = host.to_owned();
+            let wake = self.wake.clone();
+            let _ = std::thread::Builder::new()
+                .name("favicon-site".into())
+                .spawn(move || {
+                    if fetch_and_cache(&host_owned) {
                         let _ = wake.send_event(UserEvent::Repaint);
                     }
                 });

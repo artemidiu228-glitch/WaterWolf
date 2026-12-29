@@ -2,6 +2,7 @@
 //! applies browser actions that come from the UI.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
@@ -214,6 +215,15 @@ pub struct Browser {
     pub settings_search_input: String,
     /// True while fullscreen was requested by page content.
     pub page_fullscreen: bool,
+    /// Search text of the history / bookmarks / downloads (Library) pages.
+    pub library_query: String,
+    /// Library page the search text belongs to (cleared when switching pages).
+    pub library_query_page: String,
+    /// Running downloads by id (the journal lives in `store.downloads`).
+    pub downloads_active: HashMap<u64, crate::download::DownloadHandle>,
+    /// URL waiting for the native "Сохранить как" dialog (handled between frames).
+    pub pending_save: Option<String>,
+    wake: EventLoopProxy<UserEvent>,
 }
 
 impl Browser {
@@ -245,7 +255,7 @@ impl Browser {
             tab_menu: None,
             closed_tabs: Vec::new(),
             session_dirty: false,
-            start_icons: StartIcons::new(wake),
+            start_icons: StartIcons::new(wake.clone()),
             controls: crate::controls::Controls::default(),
             store: crate::store::Store::load(),
             find_open: false,
@@ -260,6 +270,11 @@ impl Browser {
             settings_home_input: String::new(),
             settings_search_input: String::new(),
             page_fullscreen: false,
+            library_query: String::new(),
+            library_query_page: String::new(),
+            downloads_active: HashMap::new(),
+            pending_save: None,
+            wake,
         }
     }
 
@@ -329,6 +344,14 @@ pub enum Action {
     SetHomepage(String),
     ClearHistory,
     RemoveBookmark(String),
+    RemoveHistoryEntry(String),
+    OpenDownloads,
+    SaveLink(String),
+    SaveImage(String),
+    CancelDownload(u64),
+    RemoveDownload(u64),
+    OpenDownload(u64),
+    RevealDownload(u64),
     ToggleFullscreen,
     DragWindow,
     MinimizeWindow,
@@ -1014,6 +1037,7 @@ impl AppCore {
             Some("history") => "История",
             Some("bookmarks") => "Закладки",
             Some("settings") => "Настройки",
+            Some("downloads") => "Загрузки",
             _ => "Waterwolf",
         }
     }
@@ -1099,6 +1123,106 @@ impl AppCore {
             browser.webview_focused = false;
             drop(browser);
             self.window.request_redraw();
+        }
+    }
+
+    /// "Сохранить ссылку как…" / "Сохранить изображение как…": ask for the
+    /// destination with the native Save dialog and start a background download.
+    pub fn start_download(self: &Rc<Self>, url: &str) {
+        let Some(url) = url::Url::parse(url).ok() else {
+            return;
+        };
+        if url.scheme() != "http" && url.scheme() != "https" {
+            return;
+        }
+        let url_text = url.as_str().to_owned();
+        let suggested = crate::download::suggested_filename(&url_text);
+        let Some(path) = crate::filedialog::pick_save_path(&self.window, &suggested) else {
+            return;
+        };
+        let path_text = path.to_string_lossy().into_owned();
+        let filename = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| suggested.clone());
+        let wake = self.browser.borrow().wake.clone();
+        let handle = crate::download::spawn_download(&url_text, path, wake);
+        {
+            let mut browser = self.browser.borrow_mut();
+            let id = browser
+                .store
+                .add_download(&url_text, &filename, &path_text, crate::timeutil::now_unix());
+            browser.downloads_active.insert(id, handle);
+        }
+        self.window.request_redraw();
+    }
+
+    /// Pull progress of running downloads into the journal and persist it
+    /// once a transfer finishes.
+    pub fn sync_downloads(&self) {
+        let mut browser = self.browser.borrow_mut();
+        if browser.downloads_active.is_empty() {
+            return;
+        }
+        let mut finished = Vec::new();
+        let mut dirty = false;
+        let now = crate::timeutil::now_unix();
+        let progress: Vec<(u64, u64, u64, crate::download::DownloadState)> = browser
+            .downloads_active
+            .iter()
+            .map(|(&id, handle)| {
+                (
+                    id,
+                    handle.received.load(std::sync::atomic::Ordering::Relaxed),
+                    handle.total.load(std::sync::atomic::Ordering::Relaxed),
+                    handle.state(),
+                )
+            })
+            .collect();
+        for (id, received, total, state) in progress {
+            if let Some(entry) = browser.store.download_mut(id) {
+                if entry.received != received {
+                    entry.received = received;
+                    dirty = true;
+                }
+                if entry.total != total && total > 0 {
+                    entry.total = total;
+                    dirty = true;
+                }
+                match &state {
+                    crate::download::DownloadState::Active => {},
+                    crate::download::DownloadState::Done => {
+                        entry.state = "done".to_owned();
+                        entry.finished = now;
+                        if entry.total == 0 {
+                            entry.total = entry.received;
+                        }
+                        finished.push(id);
+                        dirty = true;
+                    },
+                    crate::download::DownloadState::Failed(message) => {
+                        entry.state = "failed".to_owned();
+                        entry.error = message.clone();
+                        entry.finished = now;
+                        finished.push(id);
+                        dirty = true;
+                    },
+                    crate::download::DownloadState::Cancelled => {
+                        entry.state = "cancelled".to_owned();
+                        entry.finished = now;
+                        finished.push(id);
+                        dirty = true;
+                    },
+                }
+            } else {
+                finished.push(id);
+            }
+        }
+        for id in finished {
+            browser.downloads_active.remove(&id);
+        }
+        if dirty {
+            browser.store.mark_downloads_dirty();
         }
     }
 
@@ -1497,6 +1621,56 @@ impl AppCore {
             Action::RemoveBookmark(url) => {
                 self.browser.borrow_mut().store.remove_bookmark(&url);
                 self.window.request_redraw();
+            },
+            Action::RemoveHistoryEntry(url) => {
+                self.browser.borrow_mut().store.remove_history_entry(&url);
+                self.window.request_redraw();
+            },
+            Action::OpenDownloads => self.open_internal("downloads"),
+            Action::SaveLink(url) | Action::SaveImage(url) => {
+                self.browser.borrow_mut().pending_save = Some(url);
+                self.window.request_redraw();
+            },
+            Action::CancelDownload(id) => {
+                if let Some(handle) = self.browser.borrow().downloads_active.get(&id) {
+                    handle.cancel();
+                }
+            },
+            Action::RemoveDownload(id) => {
+                let handle = self.browser.borrow_mut().downloads_active.remove(&id);
+                if let Some(handle) = handle {
+                    handle.cancel();
+                }
+                self.browser.borrow_mut().store.remove_download(id);
+                self.window.request_redraw();
+            },
+            Action::OpenDownload(id) => {
+                let path = self
+                    .browser
+                    .borrow()
+                    .store
+                    .downloads
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.path.clone())
+                    .unwrap_or_default();
+                if !path.is_empty() {
+                    crate::filedialog::open_path(&path);
+                }
+            },
+            Action::RevealDownload(id) => {
+                let path = self
+                    .browser
+                    .borrow()
+                    .store
+                    .downloads
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.path.clone())
+                    .unwrap_or_default();
+                if !path.is_empty() {
+                    crate::filedialog::reveal_path(&path);
+                }
             },
             Action::ToggleFullscreen
             | Action::DragWindow

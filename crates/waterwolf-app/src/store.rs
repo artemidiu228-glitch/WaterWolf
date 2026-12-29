@@ -27,6 +27,29 @@ pub struct Bookmark {
     pub added: u64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DownloadEntry {
+    pub id: u64,
+    pub url: String,
+    #[serde(default)]
+    pub filename: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub received: u64,
+    /// "active", "done", "failed" or "cancelled".
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub started: u64,
+    #[serde(default)]
+    pub finished: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SuggestionKind {
     Bookmark,
@@ -46,8 +69,10 @@ const HISTORY_LIMIT: usize = 3000;
 pub struct Store {
     pub history: Vec<HistoryEntry>,
     pub bookmarks: Vec<Bookmark>,
+    pub downloads: Vec<DownloadEntry>,
     history_dirty: bool,
     bookmarks_dirty: bool,
+    downloads_dirty: bool,
 }
 
 fn now_unix() -> u64 {
@@ -63,6 +88,10 @@ fn history_path() -> PathBuf {
 
 fn bookmarks_path() -> PathBuf {
     crate::app::profile_dir().join("bookmarks.json")
+}
+
+fn downloads_path() -> PathBuf {
+    crate::app::profile_dir().join("downloads.json")
 }
 
 fn write_json<T: Serialize>(path: &PathBuf, value: &T) {
@@ -84,11 +113,22 @@ impl Store {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let mut downloads: Vec<DownloadEntry> = std::fs::read_to_string(downloads_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        for entry in &mut downloads {
+            if entry.state == "active" {
+                entry.state = "cancelled".to_owned();
+            }
+        }
         Self {
             history,
             bookmarks,
+            downloads,
             history_dirty: false,
             bookmarks_dirty: false,
+            downloads_dirty: false,
         }
     }
 
@@ -189,6 +229,48 @@ impl Store {
         self.history_dirty = true;
     }
 
+    pub fn remove_history_entry(&mut self, url: &str) {
+        let before = self.history.len();
+        self.history.retain(|entry| entry.url != url);
+        if self.history.len() != before {
+            self.history_dirty = true;
+        }
+    }
+
+    pub fn add_download(&mut self, url: &str, filename: &str, path: &str, started: u64) -> u64 {
+        let id = self.downloads.iter().map(|entry| entry.id).max().unwrap_or(0) + 1;
+        self.downloads.push(DownloadEntry {
+            id,
+            url: url.to_owned(),
+            filename: filename.to_owned(),
+            path: path.to_owned(),
+            total: 0,
+            received: 0,
+            state: "active".to_owned(),
+            error: String::new(),
+            started,
+            finished: 0,
+        });
+        self.downloads_dirty = true;
+        id
+    }
+
+    pub fn download_mut(&mut self, id: u64) -> Option<&mut DownloadEntry> {
+        self.downloads.iter_mut().find(|entry| entry.id == id)
+    }
+
+    pub fn remove_download(&mut self, id: u64) {
+        let before = self.downloads.len();
+        self.downloads.retain(|entry| entry.id != id);
+        if self.downloads.len() != before {
+            self.downloads_dirty = true;
+        }
+    }
+
+    pub fn mark_downloads_dirty(&mut self) {
+        self.downloads_dirty = true;
+    }
+
     pub fn suggestions(&self, query: &str, limit: usize) -> Vec<Suggestion> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
@@ -245,6 +327,10 @@ impl Store {
         if self.bookmarks_dirty {
             write_json(&bookmarks_path(), &self.bookmarks);
             self.bookmarks_dirty = false;
+        }
+        if self.downloads_dirty {
+            write_json(&downloads_path(), &self.downloads);
+            self.downloads_dirty = false;
         }
     }
 }

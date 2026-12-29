@@ -7,6 +7,7 @@ mod app;
 mod assets;
 mod compat;
 mod controls;
+mod download;
 mod engine;
 mod favicons;
 mod filedialog;
@@ -15,6 +16,7 @@ mod keyutils;
 mod settings;
 mod store;
 mod theme;
+mod timeutil;
 mod ui;
 
 use std::process::ExitCode;
