@@ -5,6 +5,8 @@
 
 mod app;
 mod assets;
+mod compat;
+mod controls;
 mod engine;
 mod favicons;
 mod input;

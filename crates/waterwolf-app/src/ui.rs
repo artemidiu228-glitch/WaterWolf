@@ -13,6 +13,8 @@ use egui::{
 use egui_glow::CallbackFn;
 use euclid::default::{Point2D, Rect as EuclidRect, Size2D};
 
+use servo::{ContextMenuAction, ContextMenuItem, SelectElementOptionOrOptgroup, SimpleDialog};
+
 use crate::engine::{Action, AppCore, BlitCallback, Browser, Favicon, Tab};
 use crate::theme;
 
@@ -128,6 +130,7 @@ pub fn draw(
     draw_menu(&ctx, &mut browser, actions, width, top);
     draw_tab_menu(&ctx, &mut browser, actions, width, window_rect.height());
     draw_about(&ctx, &browser, actions);
+    draw_controls(&ctx, &mut browser);
 
     let needs_animation = browser
         .active_tab()
@@ -710,7 +713,7 @@ fn draw_toolbar(
             .margin(Margin::symmetric(0, 0))
             .font(omni_font)
             .text_color(theme::TEXT)
-            .hint_text("Поиск в Google или введите адрес")
+            .hint_text("Поиск в DuckDuckGo или введите адрес")
             .desired_width(text_rect.width()),
     );
 
@@ -874,6 +877,34 @@ fn draw_start_page(
     let painter = ui.painter().clone();
     draw_vertical_gradient(&painter, rect, theme::START_TOP, theme::START_BOTTOM);
 
+    // Faint painting of a wolf in a moonlit winter night behind the start page.
+    if let Some(texture) = browser.start_icons.wallpaper(ctx) {
+        let tex_size = texture.size_vec2();
+        let scale = (rect.width() / tex_size.x).max(rect.height() / tex_size.y);
+        let image_rect = Rect::from_center_size(rect.center(), tex_size * scale);
+        painter.image(
+            texture.id(),
+            image_rect,
+            uv_full(),
+            Color32::from_white_alpha(46),
+        );
+        let fade = 150.0_f32.min(rect.height() * 0.22);
+        let top_fade = Rect::from_min_size(rect.left_top(), vec2(rect.width(), fade));
+        draw_vertical_gradient(
+            &painter,
+            top_fade,
+            theme::START_TOP,
+            Color32::from_rgba_premultiplied(0, 0, 0, 0),
+        );
+        let bottom_fade = Rect::from_min_max(pos2(rect.left(), rect.bottom() - fade), rect.right_bottom());
+        draw_vertical_gradient(
+            &painter,
+            bottom_fade,
+            Color32::from_rgba_premultiplied(0, 0, 0, 0),
+            theme::START_BOTTOM,
+        );
+    }
+
     let background = ui.interact(rect, Id::unique("waterwolf-start-bg"), Sense::click());
     if background.clicked() {
         ctx.memory_mut(|memory| memory.surrender_focus(start_search_id()));
@@ -994,8 +1025,9 @@ fn draw_start_page(
         let icon = browser.start_icons.texture(ctx, link);
         match icon {
             Some(texture) => {
-                let side = 32.0;
-                let icon_rect = Rect::from_center_size(circle, vec2(side, side));
+                let chip = Rect::from_center_size(circle, vec2(36.0, 36.0));
+                painter.rect_filled(chip, CornerRadius::same(10), Color32::from_rgb(0xf2, 0xf5, 0xfa));
+                let icon_rect = Rect::from_center_size(circle, vec2(26.0, 26.0));
                 painter.image(texture.id(), icon_rect, uv_full(), Color32::WHITE);
             },
             None => {
@@ -1365,4 +1397,348 @@ fn select_all(ctx: &egui::Context, id: Id, char_count: usize) {
         )));
         state.store(ctx, id);
     }
+}
+
+// ── Page controls (select, context menu, alert/confirm/prompt) ─────────────
+
+fn draw_controls(ctx: &egui::Context, browser: &mut Browser) {
+    if browser.controls.dialog.is_some() {
+        draw_dialog(ctx, browser);
+    } else if browser.controls.select.is_some() {
+        draw_select_popup(ctx, browser);
+    } else if browser.controls.context_menu.is_some() {
+        draw_context_menu(ctx, browser);
+    }
+}
+
+fn popup_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::PANEL_BG)
+        .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(6, 6))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(120),
+        })
+}
+
+fn popup_row(ui: &mut Ui, label: &str, marker: &str, disabled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    let hovered = resp.hovered() && !disabled;
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), theme::overlay(20));
+    }
+    let color = if disabled {
+        theme::TEXT_FAINT
+    } else {
+        theme::TEXT
+    };
+    let galley = ellipsized(
+        ui.painter(),
+        label,
+        theme::font(13.0),
+        color,
+        rect.width() - 44.0,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    if !marker.is_empty() {
+        ui.painter().text(
+            pos2(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            marker,
+            theme::font(12.0),
+            theme::ACCENT,
+        );
+    }
+    resp.clicked() && !disabled
+}
+
+fn draw_select_popup(ctx: &egui::Context, browser: &mut Browser) {
+    let Some(mut select) = browser.controls.select.take() else {
+        return;
+    };
+    let ppp = ctx.pixels_per_point().max(0.01);
+    let element = select.position();
+    let multi = select.allow_select_multiple();
+    let selected: Vec<usize> = if multi {
+        browser.controls.select_multi.clone()
+    } else {
+        select.selected_options()
+    };
+    let width = ((element.width() as f32 / ppp).max(200.0)).min(520.0);
+    let screen = ctx.content_rect();
+    let pos = egui::pos2(
+        (browser.content_rect.left() + element.min.x as f32 / ppp).clamp(screen.left() + 4.0, (screen.right() - width - 20.0).max(4.0)),
+        (browser.content_rect.top() + element.max.y as f32 / ppp + 2.0).min((screen.bottom() - 160.0).max(4.0)),
+    );
+    let mut chosen: Option<usize> = None;
+    let mut toggle: Option<usize> = None;
+    let area = egui::Area::new(Id::unique("waterwolf-select-popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            popup_frame().show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for entry in select.options() {
+                            match entry {
+                                SelectElementOptionOrOptgroup::Option(option) => {
+                                    let marker = if selected.contains(&option.id) { "✓" } else { "" };
+                                    if popup_row(ui, &option.label, marker, option.is_disabled) {
+                                        if multi {
+                                            toggle = Some(option.id);
+                                        } else {
+                                            chosen = Some(option.id);
+                                        }
+                                    }
+                                },
+                                SelectElementOptionOrOptgroup::Optgroup { label, options } => {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new(label)
+                                            .font(theme::font(11.0))
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                    for option in options {
+                                        let marker = if selected.contains(&option.id) { "✓" } else { "" };
+                                        if popup_row(ui, &option.label, marker, option.is_disabled) {
+                                            if multi {
+                                                toggle = Some(option.id);
+                                            } else {
+                                                chosen = Some(option.id);
+                                            }
+                                        }
+                                    }
+                                },
+                            }
+                        }
+                    });
+                if multi {
+                    ui.add_space(4.0);
+                    if popup_row(ui, "Готово", "", false) {
+                        chosen = Some(usize::MAX);
+                    }
+                }
+            });
+        });
+    browser.controls.rect = area.response.rect;
+    if let Some(id) = chosen {
+        if multi {
+            select.select(browser.controls.select_multi.clone());
+        } else {
+            select.select(vec![id]);
+        }
+        select.submit();
+        browser.controls.select_multi.clear();
+        return;
+    }
+    if let Some(id) = toggle {
+        if let Some(index) = browser.controls.select_multi.iter().position(|item| *item == id) {
+            browser.controls.select_multi.remove(index);
+        } else {
+            browser.controls.select_multi.push(id);
+        }
+    }
+    browser.controls.select = Some(select);
+}
+
+fn context_action_label(action: ContextMenuAction, _fallback: &str) -> String {
+    match action {
+        ContextMenuAction::GoBack => "Назад".to_owned(),
+        ContextMenuAction::GoForward => "Вперёд".to_owned(),
+        ContextMenuAction::Reload => "Обновить".to_owned(),
+        ContextMenuAction::CopyLink => "Копировать ссылку".to_owned(),
+        ContextMenuAction::OpenLinkInNewWebView => "Открыть в новой вкладке".to_owned(),
+        ContextMenuAction::CopyImageLink => "Копировать адрес картинки".to_owned(),
+        ContextMenuAction::OpenImageInNewView => "Открыть картинку в новой вкладке".to_owned(),
+        ContextMenuAction::Cut => "Вырезать".to_owned(),
+        ContextMenuAction::Copy => "Копировать".to_owned(),
+        ContextMenuAction::Paste => "Вставить".to_owned(),
+        ContextMenuAction::SelectAll => "Выделить всё".to_owned(),
+    }
+}
+
+fn draw_context_menu(ctx: &egui::Context, browser: &mut Browser) {
+    let Some(menu) = browser.controls.context_menu.take() else {
+        return;
+    };
+    let ppp = ctx.pixels_per_point().max(0.01);
+    let element = menu.position();
+    let entries: Vec<Option<(String, ContextMenuAction, bool)>> = menu
+        .items()
+        .iter()
+        .map(|item| match item {
+            ContextMenuItem::Item {
+                label,
+                action,
+                enabled,
+            } => Some((context_action_label(*action, label), *action, *enabled)),
+            ContextMenuItem::Separator => None,
+        })
+        .collect();
+    let width = 248.0;
+    let screen = ctx.content_rect();
+    let height = entries.len() as f32 * 30.0 + 16.0;
+    let pos = egui::pos2(
+        (browser.content_rect.left() + element.min.x as f32 / ppp)
+            .clamp(screen.left() + 4.0, (screen.right() - width - 16.0).max(4.0)),
+        (browser.content_rect.top() + element.max.y as f32 / ppp)
+            .clamp(screen.top() + 4.0, (screen.bottom() - height - 4.0).max(4.0)),
+    );
+    let mut chosen: Option<ContextMenuAction> = None;
+    let area = egui::Area::new(Id::unique("waterwolf-context-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            popup_frame().show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for entry in &entries {
+                    match entry {
+                        Some((label, action, enabled)) => {
+                            if popup_row(ui, label, "", !*enabled) {
+                                chosen = Some(*action);
+                            }
+                        },
+                        None => menu_separator(ui),
+                    }
+                }
+            });
+        });
+    browser.controls.rect = area.response.rect;
+    if let Some(action) = chosen {
+        menu.select(action);
+    } else if ctx.input(|i| i.pointer.any_pressed()) {
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let inside = pointer.is_some_and(|pointer| area.response.rect.contains(pointer));
+        if inside {
+            browser.controls.context_menu = Some(menu);
+        } else {
+            menu.dismiss();
+        }
+    } else {
+        browser.controls.context_menu = Some(menu);
+    }
+}
+
+fn dialog_button(ui: &mut Ui, label: &str, primary: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(96.0, 32.0), Sense::click());
+    let hovered = resp.hovered();
+    let fill = if primary {
+        if hovered {
+            theme::ACCENT.gamma_multiply(1.15)
+        } else {
+            theme::ACCENT
+        }
+    } else if hovered {
+        theme::overlay(24)
+    } else {
+        theme::overlay(12)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::font_semibold(13.0),
+        if primary {
+            Color32::WHITE
+        } else {
+            theme::TEXT
+        },
+    );
+    resp.clicked()
+}
+
+fn draw_dialog(ctx: &egui::Context, browser: &mut Browser) {
+    let Some(state) = browser.controls.dialog.as_ref() else {
+        return;
+    };
+    let message = state.dialog.message().to_owned();
+    let is_prompt = matches!(state.dialog, SimpleDialog::Prompt(_));
+    let is_alert = matches!(state.dialog, SimpleDialog::Alert(_));
+    let focus_requested = state.focus_requested;
+    let mut input = state.input.clone();
+    let mut result: Option<bool> = None;
+    let mut focus_now = focus_requested;
+    let modal = egui::Modal::new(Id::unique("waterwolf-page-dialog")).show(ctx, |ui| {
+        popup_frame()
+            .inner_margin(Margin::same(18))
+            .corner_radius(CornerRadius::same(12))
+            .show(ui, |ui| {
+                ui.set_width(380.0);
+                if !is_prompt && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    result = Some(true);
+                }
+                ui.label(
+                    egui::RichText::new(&message)
+                        .font(theme::font(14.0))
+                        .color(theme::TEXT),
+                );
+                if is_prompt {
+                    ui.add_space(10.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut input)
+                            .font(theme::font(14.0))
+                            .text_color(theme::TEXT)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if !focus_now {
+                        resp.request_focus();
+                        focus_now = true;
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        result = Some(true);
+                    }
+                }
+                ui.add_space(14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if dialog_button(ui, "ОК", true) {
+                        result = Some(true);
+                    }
+                    if !is_alert && dialog_button(ui, "Отмена", false) {
+                        result = Some(false);
+                    }
+                });
+            });
+    });
+    browser.controls.rect = modal.response.rect;
+    if let Some(state) = browser.controls.dialog.as_mut() {
+        state.input = input;
+        state.focus_requested = focus_now;
+    }
+    if result.is_none() && modal.should_close() {
+        result = Some(false);
+    }
+    let Some(confirm) = result else {
+        return;
+    };
+    let Some(state) = browser.controls.dialog.take() else {
+        return;
+    };
+    if confirm {
+        match state.dialog {
+            SimpleDialog::Prompt(mut prompt) => {
+                prompt.set_current_value(&state.input);
+                prompt.confirm();
+            },
+            other => other.confirm(),
+        }
+    } else {
+        state.dialog.dismiss();
+    }
+    browser.webview_focused = true;
+    browser.surrender_focus = true;
+    browser.controls.sync_focus = true;
 }

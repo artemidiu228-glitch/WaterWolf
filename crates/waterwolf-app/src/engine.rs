@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 use egui::TextureHandle;
 use euclid::Scale;
 use servo::{
-    Cursor, Image, LoadStatus, OffscreenRenderingContext, PixelFormat, RenderingContext, Servo,
-    WebView, WebViewBuilder, WebViewDelegate, WebViewId, WindowRenderingContext,
+    Cursor, EmbedderControl, EmbedderControlId, Image, LoadStatus, OffscreenRenderingContext,
+    PixelFormat, RenderingContext, Servo, SimpleDialog, UserContentManager, WebView, WebViewBuilder,
+    WebViewDelegate, WebViewId, WindowRenderingContext,
 };
 use url::Url;
 use winit::dpi::PhysicalSize;
@@ -184,6 +185,8 @@ pub struct Browser {
     pub session_dirty: bool,
     /// Real favicons of the start page quick links.
     pub start_icons: StartIcons,
+    /// Page controls: `<select>` dropdown, alert/confirm/prompt, context menu.
+    pub controls: crate::controls::Controls,
 }
 
 impl Browser {
@@ -216,6 +219,7 @@ impl Browser {
             closed_tabs: Vec::new(),
             session_dirty: false,
             start_icons: StartIcons::new(wake),
+            controls: crate::controls::Controls::default(),
         }
     }
 
@@ -281,6 +285,7 @@ pub struct AppCore {
     /// startup only pays for Servo when the first page is actually opened.
     servo: RefCell<Option<Servo>>,
     servo_factory: Box<dyn Fn() -> Servo>,
+    user_content: RefCell<Option<Rc<UserContentManager>>>,
     pub window_context: Rc<WindowRenderingContext>,
     pub browser: RefCell<Browser>,
     pub scale_factor: Cell<f32>,
@@ -299,6 +304,7 @@ impl AppCore {
             window,
             servo: RefCell::new(None),
             servo_factory,
+            user_content: RefCell::new(None),
             window_context,
             browser: RefCell::new(Browser::new(wake)),
             scale_factor: Cell::new(scale_factor),
@@ -316,6 +322,11 @@ impl AppCore {
         crate::app::trace_timing("servo: build start");
         let servo = (self.servo_factory)();
         servo.setup_logging();
+        let user_content = Rc::new(UserContentManager::new(&servo));
+        for script in crate::compat::user_scripts() {
+            user_content.add_script(Rc::new(script));
+        }
+        *self.user_content.borrow_mut() = Some(user_content);
         *self.servo.borrow_mut() = Some(servo);
         crate::app::trace_timing("servo: ready");
         self.spin_servo();
@@ -367,6 +378,7 @@ impl AppCore {
             browser.newtab_query.clear();
             browser.menu_open = false;
             browser.tab_menu = None;
+            browser.controls.dismiss_all();
             browser.session_dirty = true;
             id
         };
@@ -385,6 +397,7 @@ impl AppCore {
             browser.active = index;
             browser.menu_open = false;
             browser.tab_menu = None;
+            browser.controls.dismiss_all();
             browser.address_editing = false;
             browser.focus_address_requested = false;
             browser.pointer_in_content = false;
@@ -397,7 +410,7 @@ impl AppCore {
             browser.address = tab
                 .url
                 .as_ref()
-                .map(|url| url.to_string())
+                .map(display_url)
                 .unwrap_or_default();
             if has_page {
                 browser.webview_focused = reload.is_none();
@@ -435,6 +448,7 @@ impl AppCore {
             }
             browser.session_dirty = true;
             browser.tab_menu = None;
+            browser.controls.dismiss_all();
             if browser.tabs.is_empty() {
                 browser.quit_requested = true;
                 drop(browser);
@@ -454,7 +468,7 @@ impl AppCore {
             let address = active_tab
                 .url
                 .as_ref()
-                .map(|url| url.to_string())
+                .map(display_url)
                 .unwrap_or_default();
             browser.address = address;
             browser.address_editing = false;
@@ -672,7 +686,7 @@ impl AppCore {
             browser.address = browser.tabs[active]
                 .url
                 .as_ref()
-                .map(|url| url.to_string())
+                .map(display_url)
                 .unwrap_or_default();
             active
         };
@@ -814,6 +828,9 @@ impl AppCore {
             .delegate(Rc::new(TabDelegate {
                 core: Rc::downgrade(self),
             }));
+        if let Some(user_content) = self.user_content.borrow().clone() {
+            builder = builder.user_content_manager(user_content);
+        }
         if let Some(url) = url {
             builder = builder.url(url);
         }
@@ -869,7 +886,7 @@ impl AppCore {
                 browser.webview_focused = true;
                 browser.focus_start_search = false;
                 browser.newtab_query.clear();
-                browser.address = url.as_ref().map(|u| u.to_string()).unwrap_or_default();
+                browser.address = url.as_ref().map(display_url).unwrap_or_default();
                 browser.address_editing = false;
                 browser.focus_address_requested = false;
             }
@@ -899,7 +916,7 @@ impl AppCore {
             {
                 let mut browser = self.browser.borrow_mut();
                 if browser.active == index {
-                    browser.address = url.to_string();
+                    browser.address = display_url(&url);
                     browser.address_editing = false;
                     browser.webview_focused = true;
                     browser.focus_start_search = false;
@@ -1166,7 +1183,7 @@ impl AppCore {
             browser.session_dirty = true;
         }
         if changed_tab.is_some() && changed_tab == active_id && !browser.address_editing {
-            browser.address = url.to_string();
+            browser.address = display_url(&url);
         }
         drop(browser);
         self.update_window_title();
@@ -1312,6 +1329,55 @@ impl AppCore {
         }
     }
 
+    fn on_show_embedder_control(self: &Rc<Self>, control: EmbedderControl) {
+        let control_id = control.id();
+        let mut browser = self.browser.borrow_mut();
+        match control {
+            EmbedderControl::SelectElement(select) => {
+                browser.controls.select_multi = select.selected_options();
+                browser.controls.select = Some(select);
+                browser.controls.context_menu = None;
+            },
+            EmbedderControl::SimpleDialog(dialog) => {
+                let input = match &dialog {
+                    SimpleDialog::Prompt(prompt) => prompt.current_value().to_owned(),
+                    _ => String::new(),
+                };
+                browser.controls.select = None;
+                browser.controls.context_menu = None;
+                browser.controls.dialog = Some(crate::controls::DialogState {
+                    id: control_id,
+                    dialog,
+                    input,
+                    focus_requested: false,
+                });
+                browser.webview_focused = false;
+                browser.surrender_focus = true;
+                drop(browser);
+                self.sync_tabs();
+                self.window.request_redraw();
+                return;
+            },
+            EmbedderControl::ContextMenu(menu) => {
+                browser.controls.select = None;
+                browser.controls.context_menu = Some(menu);
+            },
+            // Tooltips, file and colour pickers are not shown yet; dropping the
+            // control resolves it the "cancel" way.
+            EmbedderControl::Tooltip(_)
+            | EmbedderControl::FilePicker(_)
+            | EmbedderControl::ColorPicker(_)
+            | EmbedderControl::InputMethod(_) => {},
+        }
+        drop(browser);
+        self.window.request_redraw();
+    }
+
+    fn on_hide_embedder_control(self: &Rc<Self>, control_id: EmbedderControlId) {
+        self.browser.borrow_mut().controls.hide(control_id);
+        self.window.request_redraw();
+    }
+
     fn on_create_new(self: &Rc<Self>, parent: WebView, request: servo::CreateNewWebViewRequest) {
         let offscreen = self.new_offscreen();
         let webview = request
@@ -1403,6 +1469,18 @@ impl WebViewDelegate for TabDelegate {
         }
     }
 
+    fn show_embedder_control(&self, _webview: WebView, embedder_control: EmbedderControl) {
+        if let Some(core) = self.core.upgrade() {
+            core.on_show_embedder_control(embedder_control);
+        }
+    }
+
+    fn hide_embedder_control(&self, _webview: WebView, control_id: EmbedderControlId) {
+        if let Some(core) = self.core.upgrade() {
+            core.on_hide_embedder_control(control_id);
+        }
+    }
+
     fn request_permission(&self, _webview: WebView, request: servo::PermissionRequest) {
         request.deny();
     }
@@ -1413,6 +1491,9 @@ impl WebViewDelegate for TabDelegate {
         level: servo::ConsoleLogLevel,
         message: String,
     ) {
+        if std::env::var_os("WATERWOLF_DEBUG_JS").is_some() {
+            eprintln!("js [{level:?}] {message}");
+        }
         log::debug!("console [{level:?}]: {message}");
     }
 
@@ -1423,12 +1504,62 @@ impl WebViewDelegate for TabDelegate {
 
 // ── URL helpers ───────────────────────────────────────────────────────────
 
-pub const SEARCH_ENGINE: &str = "https://www.google.com/search";
+/// Default search engine. DuckDuckGo is used because Google's results page
+/// relies on CSS container queries, which Servo 0.9's layout does not support
+/// yet (the page renders with its content shifted off-screen).
+pub const SEARCH_ENGINE: &str = "https://duckduckgo.com/";
 
 pub fn search_url(query: &str) -> Url {
     let mut url = Url::parse(SEARCH_ENGINE).expect("valid search engine URL");
     url.query_pairs_mut().append_pair("q", query);
     url
+}
+
+/// URL for the omnibox: percent-encoded non-ASCII UTF-8 sequences are shown as
+/// readable characters (e.g. Cyrillic Wikipedia paths), ASCII escapes stay as-is.
+pub fn display_url(url: &Url) -> String {
+    let raw = url.to_string();
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let start = i;
+            let mut decoded: Vec<u8> = Vec::new();
+            while i + 2 < bytes.len() && bytes[i] == b'%' {
+                let (Some(hi), Some(lo)) = (hex_value(bytes[i + 1]), hex_value(bytes[i + 2]))
+                else {
+                    break;
+                };
+                decoded.push(hi * 16 + lo);
+                i += 3;
+            }
+            if !decoded.is_empty() {
+                if let Ok(text) = std::str::from_utf8(&decoded) {
+                    if text.chars().any(|c| !c.is_ascii()) {
+                        out.push_str(text);
+                        continue;
+                    }
+                }
+                out.push_str(&raw[start..i]);
+                continue;
+            }
+            i = start;
+        }
+        let ch = raw[i..].chars().next().unwrap_or('\u{fffd}');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Turn omnibox / start page input into a URL: either a typed address or a

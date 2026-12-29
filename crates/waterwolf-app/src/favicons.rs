@@ -83,6 +83,8 @@ fn is_quick_link_host(host: &str) -> bool {
 pub struct StartIcons {
     textures: HashMap<&'static str, egui::TextureHandle>,
     requested: HashSet<&'static str>,
+    wallpaper: Option<egui::TextureHandle>,
+    wallpaper_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
     wake: EventLoopProxy<UserEvent>,
 }
 
@@ -91,8 +93,40 @@ impl StartIcons {
         Self {
             textures: HashMap::new(),
             requested: HashSet::new(),
+            wallpaper: None,
+            wallpaper_rx: None,
             wake,
         }
+    }
+
+    /// Faint painting behind the start page. Decoded on a background thread so
+    /// the first frame is not delayed; returns `None` until it is ready.
+    pub fn wallpaper(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if let Some(texture) = &self.wallpaper {
+            return Some(texture.clone());
+        }
+        if let Some(rx) = &self.wallpaper_rx {
+            if let Ok(image) = rx.try_recv() {
+                let texture =
+                    ctx.load_texture("start-wallpaper", image, egui::TextureOptions::LINEAR);
+                self.wallpaper = Some(texture.clone());
+                self.wallpaper_rx = None;
+                return Some(texture);
+            }
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.wallpaper_rx = Some(rx);
+        let wake = self.wake.clone();
+        let _ = std::thread::Builder::new()
+            .name("wallpaper-decode".into())
+            .spawn(move || {
+                if let Some(image) = decode_wallpaper() {
+                    let _ = tx.send(image);
+                    let _ = wake.send_event(UserEvent::Repaint);
+                }
+            });
+        None
     }
 
     /// Texture of a quick link icon: from memory, from the disk cache, or
@@ -200,6 +234,19 @@ fn decode_icon(bytes: &[u8]) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [width, height],
         rgba.as_raw(),
+    ))
+}
+
+const WALLPAPER_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/wolves.jpg");
+
+fn decode_wallpaper() -> Option<egui::ColorImage> {
+    let decoded = image::load_from_memory_with_format(WALLPAPER_JPEG, image::ImageFormat::Jpeg)
+        .ok()?
+        .to_rgba8();
+    let (width, height) = (decoded.width() as usize, decoded.height() as usize);
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [width, height],
+        decoded.as_raw(),
     ))
 }
 

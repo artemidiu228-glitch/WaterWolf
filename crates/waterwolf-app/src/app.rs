@@ -263,15 +263,28 @@ impl ApplicationHandler<UserEvent> for App {
             // Modern CSS that real sites depend on (all off by default in Servo 0.9).
             // Features whose layout implementation in Servo is still a stub stay off:
             // display:-webkit-box / line-clamp, background-clip:text, flex-wrap:balance,
-            // counters, ruby, grid-lanes, light-dark() images.
+            // counters, ruby, grid-lanes, light-dark() images. -webkit-text-fill-color
+            // stays off too: without background-clip:text it would make gradient text
+            // invisible.
             preferences.layout_css_anchor_positioning_enabled = true;
             preferences.layout_css_aspect_ratio_enabled = true;
             preferences.layout_css_backdrop_filter_enabled = true;
             preferences.layout_css_columns_enabled = true;
             preferences.layout_css_container_queries_enabled = true;
             preferences.layout_css_font_variations_enabled = true;
-            preferences.layout_css_webkit_text_fill_color_enabled = true;
             preferences.layout_css_writing_mode_enabled = true;
+            // Web platform APIs that real sites expect (also off by default in Servo 0.9).
+            preferences.dom_adoptedstylesheet_enabled = true;
+            preferences.dom_async_clipboard_enabled = true;
+            preferences.dom_entries_api_enabled = true;
+            preferences.dom_exec_command_enabled = true;
+            preferences.dom_fontface_enabled = true;
+            preferences.dom_indexeddb_enabled = true;
+            preferences.dom_intersection_observer_enabled = true;
+            preferences.dom_permissions_enabled = true;
+            preferences.dom_storage_manager_api_enabled = true;
+            preferences.dom_web_animations_enabled = true;
+            preferences.dom_webgl2_enabled = true;
             stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
             stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
             stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
@@ -426,6 +439,13 @@ impl ApplicationHandler<UserEvent> for App {
         if session_dirty {
             core.save_session();
         }
+        let sync_focus = {
+            let mut browser = core.browser.borrow_mut();
+            std::mem::replace(&mut browser.controls.sync_focus, false)
+        };
+        if sync_focus {
+            core.sync_tabs();
+        }
 
         let loading = core
             .browser
@@ -530,6 +550,21 @@ fn handle_input(event_loop: &ActiveEventLoop, running: &mut Running, event: Wind
                     return;
                 }
                 if is_escape(key_event) {
+                    let controls_open = core.browser.borrow().controls.is_open();
+                    if controls_open {
+                        let mut browser = core.browser.borrow_mut();
+                        if let Some(dialog) = browser.controls.dialog.take() {
+                            dialog.dialog.dismiss();
+                            browser.webview_focused = true;
+                            browser.surrender_focus = true;
+                        } else {
+                            browser.controls.close_popups();
+                        }
+                        drop(browser);
+                        core.sync_tabs();
+                        core.window.request_redraw();
+                        return;
+                    }
                     let (menu_open, tab_menu_open, about_open) = {
                         let browser = core.browser.borrow();
                         (browser.menu_open, browser.tab_menu.is_some(), browser.about_open)
@@ -795,6 +830,23 @@ fn handle_mouse_button(core: &Rc<AppCore>, state: ElementState, button: MouseBut
     if about_open {
         return;
     }
+    let controls_open = core.browser.borrow().controls.is_open();
+    if controls_open {
+        if state == ElementState::Pressed {
+            let ppp = core.scale_factor.get().max(0.01);
+            let rect = core.browser.borrow().controls.rect;
+            let inside = position.is_some_and(|pos| {
+                rect.contains(egui::pos2(pos.x as f32 / ppp, pos.y as f32 / ppp))
+            });
+            let mut browser = core.browser.borrow_mut();
+            if browser.controls.dialog.is_some() {
+                // Modal dialog: swallow clicks outside the dialog box.
+            } else if !inside {
+                browser.controls.close_popups();
+            }
+        }
+        return;
+    }
     let Some(position) = position else {
         return;
     };
@@ -838,10 +890,17 @@ fn handle_mouse_button(core: &Rc<AppCore>, state: ElementState, button: MouseBut
 }
 
 fn handle_wheel(core: &Rc<AppCore>, delta: MouseScrollDelta) {
-    let (position, modifiers) = {
+    let (position, modifiers, controls_open) = {
         let browser = core.browser.borrow();
-        (browser.pointer_pos, browser.modifiers)
+        (
+            browser.pointer_pos,
+            browser.modifiers,
+            browser.controls.is_open(),
+        )
     };
+    if controls_open {
+        return;
+    }
     let Some(position) = position else {
         return;
     };
