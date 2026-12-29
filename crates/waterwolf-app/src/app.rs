@@ -198,6 +198,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
         trace_timing("window created");
+        self.core.maybe_import_firefox();
 
         self.core.new_tab();
         let urls = std::mem::take(&mut self.initial_urls);
@@ -251,9 +252,13 @@ impl App {
             }
         }
 
-        if self.last_maintenance.elapsed() >= Duration::from_millis(700) {
+        let import_active = core.import_active();
+        if import_active || self.last_maintenance.elapsed() >= Duration::from_millis(700) {
             self.last_maintenance = Instant::now();
             core.maintenance();
+        }
+        if import_active {
+            ctx.request_repaint_after(Duration::from_millis(20));
         }
         let session_dirty = std::mem::replace(&mut core.browser.borrow_mut().session_dirty, false);
         if session_dirty {

@@ -3395,6 +3395,34 @@ fn draw_settings_page(
                                     }
                                 });
                                 ui.add_space(10.0);
+                                settings_card(ui, "Перенос из Firefox", |ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "При первом запуске Waterwolf сам переносит cookies и localStorage из профиля Firefox (входы на сайты и данные вроде Roblox Switch Accounts). История, закладки и настройки переносятся скриптом tools/import-firefox.py.",
+                                        )
+                                        .font(theme::font(11.5))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                    if !browser.import_status.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(&browser.import_status)
+                                                .font(theme::font(11.5))
+                                                .color(theme::TEXT),
+                                        );
+                                    }
+                                    ui.add_space(4.0);
+                                    if text_button(ui, "Импортировать из Firefox", 230.0) {
+                                        actions.push(Action::ImportFirefox);
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Повторный импорт перезапишет cookies и localStorage данными из Firefox.",
+                                        )
+                                        .font(theme::font(10.5))
+                                        .color(theme::TEXT_FAINT),
+                                    );
+                                });
+                                ui.add_space(10.0);
                                 settings_card(ui, "О браузере", |ui| {
                                     ui.label(
                                         egui::RichText::new("Waterwolf 0.6.0 · движок WebView2 (Chromium)")
@@ -3410,7 +3438,7 @@ fn draw_settings_page(
                                     );
                                     ui.label(
                                         egui::RichText::new(
-                                            "Данные Firefox переносятся скриптом tools/import-firefox.py",
+                                            "Cookies и localStorage из Firefox переносятся автоматически; история и закладки — скриптом tools/import-firefox.py",
                                         )
                                         .font(theme::font(11.0))
                                         .color(theme::TEXT_FAINT),

@@ -10,6 +10,7 @@ mod controls;
 mod download;
 mod engine;
 mod favicons;
+mod firefox_import;
 mod filedialog;
 mod settings;
 mod store;

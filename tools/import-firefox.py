@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
 """Import a Firefox profile into Waterwolf.
 
-Reads a Firefox profile directory (places.sqlite, cookies.sqlite, prefs.js,
-storage/default/*/ls/data.sqlite, favicons.sqlite, sessionstore-backups) and
-merges the data into Waterwolf's profile (%LOCALAPPDATA%/Waterwolf):
+Reads a Firefox profile directory (places.sqlite, prefs.js, favicons.sqlite,
+sessionstore-backups) and merges the browser data into Waterwolf's profile
+(%LOCALAPPDATA%/Waterwolf):
 
   history.json, bookmarks.json, quick_links.json, settings.json, session.json,
-  storage/cookie_jar.json, storage/localstorage.json, storage/webstorage/*,
   favicons/*.png
+
+Cookies and localStorage are NOT handled here anymore: Waterwolf imports them
+directly into its WebView2 (Chromium) profile on first launch (and from the
+settings page). This script only moves the browser-side data that lives in
+Waterwolf's own JSON profile.
 
 Every file that is overwritten is first copied to
 <waterwolf>/backup-firefox-<timestamp>/ so the import can be undone.
 
 Firefox data Waterwolf has no counterpart for (passwords, extensions,
-IndexedDB, form autofill, permissions) is skipped. Partitioned cookies and
-partitioned/local-file localStorage origins are skipped as well.
+IndexedDB, form autofill, permissions) is skipped.
 
 Usage:
   python tools/import-firefox.py [--firefox-profile PATH]
                                  [--waterwolf-profile PATH]
                                  [--force-session] [--dry-run]
-
-The cookie jar bucket key mirrors Servo's `reg_host()` and uses the Public
-Suffix List copy in tools/public_domains.txt (from publicsuffix.org, MPL 2.0).
 """
 
 import argparse
@@ -845,19 +845,37 @@ def import_session(ff, ww, backup, force, stats):
 # ── Entry point ───────────────────────────────────────────────────────────
 
 
+def _profile_mtime(candidate):
+    latest = 0.0
+    for name in ("places.sqlite", "cookies.sqlite"):
+        path = candidate / name
+        if path.is_file():
+            latest = max(latest, path.stat().st_mtime)
+    return latest
+
+
 def default_firefox_profile():
-    profiles = Path(__file__).resolve().parent.parent / "Firefox" / "Profiles"
-    if profiles.is_dir():
-        candidates = sorted(profiles.glob("*.default-release"))
-        for candidate in candidates:
-            if (candidate / "places.sqlite").is_file():
-                return candidate
-    local = Path(os.environ.get("APPDATA", "")) / "Mozilla" / "Firefox" / "Profiles"
-    if local.is_dir():
-        candidates = sorted(local.glob("*.default-release"))
-        for candidate in candidates:
-            if (candidate / "places.sqlite").is_file():
-                return candidate
+    roots = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        roots.append(Path(appdata) / "Mozilla" / "Firefox" / "Profiles")
+    roots.append(Path(__file__).resolve().parent.parent / "Firefox" / "Profiles")
+    for root in roots:
+        if not root.is_dir():
+            continue
+        candidates = [
+            path
+            for path in root.glob("*.default-release")
+            if (path / "places.sqlite").is_file()
+        ]
+        if not candidates:
+            candidates = [
+                path
+                for path in root.iterdir()
+                if path.is_dir() and (path / "places.sqlite").is_file()
+            ]
+        if candidates:
+            return max(candidates, key=_profile_mtime)
     return None
 
 
@@ -872,7 +890,6 @@ def main():
     parser = argparse.ArgumentParser(description="Import Firefox profile into Waterwolf")
     parser.add_argument("--firefox-profile", default=None)
     parser.add_argument("--waterwolf-profile", default=None)
-    parser.add_argument("--psl", default=None, help="public_domains.txt path")
     parser.add_argument("--force-session", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -882,7 +899,6 @@ def main():
     if ff is None or not ff.is_dir():
         raise SystemExit("Firefox profile not found (pass --firefox-profile PATH)")
     ww = Path(args.waterwolf_profile) if args.waterwolf_profile else default_waterwolf_profile()
-    psl = PublicDomains(find_public_domains(script_dir, args.psl))
 
     print(f"Firefox:   {ff}")
     print(f"Waterwolf: {ww}")
@@ -892,8 +908,6 @@ def main():
     import_history(ff, ww, backup, stats)
     import_bookmarks(ff, ww, backup, stats)
     import_prefs(ff, ww, backup, stats)
-    import_cookies(ff, ww, backup, psl, stats)
-    import_local_storage(ff, ww, backup, stats)
     import_favicons(ff, ww, backup, stats)
     import_session(ff, ww, backup, args.force_session, stats)
 
@@ -913,18 +927,6 @@ def main():
             f"Настройки:   поиск {engine}, домашняя страница "
             f"{homepage or 'стартовая'}" + (" (обновлено)" if changed else "")
         )
-    if "cookies" in stats:
-        imported, hosts, expired, partitioned, total = stats["cookies"]
-        print(
-            f"Cookies:     {imported} на {hosts} доменах (пропущено: "
-            f"{expired} истёкших, {partitioned} partitioned), в банке {total} доменов"
-        )
-    if "localstorage" in stats:
-        origins, rows, new_origins, descriptors = stats["localstorage"]
-        print(
-            f"localStorage: {origins} сайтов, {rows} ключей "
-            f"(новых сайтов {new_origins}, дескрипторов {descriptors})"
-        )
     if "favicons" in stats:
         hosts, written = stats["favicons"]
         print(f"Иконки:      {hosts} сайтов, записано {written} новых файлов")
@@ -935,6 +937,10 @@ def main():
         print("(dry-run: файлы не изменялись)")
     elif backup.any:
         print(f"Резервная копия: {backup.dir}")
+    print(
+        "Cookies и localStorage Waterwolf переносит сам при первом запуске "
+        "(в профиль WebView2)."
+    )
     print(
         "Не переносятся (нет поддержки в Waterwolf): пароли, расширения, "
         "IndexedDB, автозаполнение форм, разрешения сайтов."

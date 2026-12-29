@@ -18,6 +18,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_DirectComposition",
     "Win32_System_Com",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
 raw-window-handle = "0.6"
@@ -31,6 +32,7 @@ image = { version = "0.25", default-features = false, features = ["png", "ico", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 
 # Maximum-speed release build: thin LTO across all crates, a single codegen
 # unit per crate, stripped symbols (smaller binary, faster cold load).

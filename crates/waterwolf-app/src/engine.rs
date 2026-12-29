@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -178,6 +179,7 @@ pub struct Browser {
     pub settings_home_input: String,
     pub settings_search_input: String,
     pub page_fullscreen: bool,
+    pub import_status: String,
     pub library_query: String,
     pub library_query_page: String,
     pub library_cache: crate::ui::LibraryCache,
@@ -236,6 +238,7 @@ impl Browser {
             settings_home_input: String::new(),
             settings_search_input: String::new(),
             page_fullscreen: false,
+            import_status: String::new(),
             library_query: String::new(),
             library_query_page: String::new(),
             library_cache: crate::ui::LibraryCache::default(),
@@ -315,6 +318,7 @@ pub enum Action {
     ToggleVerticalTabs,
     SetOpenNewInCurrent(bool),
     SetRestoreSession(bool),
+    ImportFirefox,
     ClearHistory,
     RemoveBookmark(String),
     RemoveHistoryEntry(String),
@@ -347,6 +351,27 @@ pub struct AppCore {
     web_context: RefCell<wry::WebContext>,
     web_queue: WebQueue,
     focus_target: Cell<Option<u64>>,
+    import_worker: RefCell<Option<ImportWorker>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImportPhase {
+    Idle,
+    Loading,
+    Writing,
+    Done,
+}
+
+struct ImportWorker {
+    page: Rc<Page>,
+    origins: Vec<(String, Vec<crate::firefox_import::LsEntry>)>,
+    current: usize,
+    phase: ImportPhase,
+    pending: Arc<AtomicUsize>,
+    errors: Arc<AtomicUsize>,
+    marker: crate::firefox_import::ImportMarker,
+    started: Instant,
+    nav_started: Instant,
 }
 
 impl AppCore {
@@ -364,6 +389,7 @@ impl AppCore {
             web_context: RefCell::new(wry::WebContext::new(Some(data_dir))),
             web_queue: Arc::new(Mutex::new(Vec::new())),
             focus_target: Cell::new(None),
+            import_worker: RefCell::new(None),
         })
     }
 
@@ -512,6 +538,11 @@ impl AppCore {
                 self.request_repaint();
             },
             WebEvent::LoadFinished(tab_id, url_text, success) => {
+                if tab_id == u64::MAX {
+                    self.import_origin_loaded();
+                    self.request_repaint();
+                    return;
+                }
                 let parsed = Url::parse(&url_text).ok();
                 let mut page_to_prefs = None;
                 {
@@ -692,7 +723,245 @@ impl AppCore {
         }
     }
 
+    // ── Firefox import ────────────────────────────────────────────────────
+
+    pub fn import_active(&self) -> bool {
+        self.import_worker.borrow().is_some()
+    }
+
+    pub fn maybe_import_firefox(self: &Rc<Self>) {
+        if self.import_worker.borrow().is_some() || crate::firefox_import::marker_exists() {
+            return;
+        }
+        self.start_firefox_import();
+    }
+
+    pub fn start_firefox_import(self: &Rc<Self>) {
+        if self.import_worker.borrow().is_some() {
+            return;
+        }
+        let Some(profile) = crate::firefox_import::find_firefox_profile() else {
+            self.browser.borrow_mut().import_status = "Профиль Firefox не найден".to_owned();
+            return;
+        };
+        let Some(window) = self.window() else {
+            return;
+        };
+        let (volume, open_new) = {
+            let browser = self.browser.borrow();
+            (
+                browser.settings.volume,
+                browser.settings.open_new_in_current,
+            )
+        };
+        let page = {
+            let mut context = self.web_context.borrow_mut();
+            Page::new(
+                window.as_ref(),
+                &mut context,
+                "about:blank",
+                u64::MAX,
+                self.web_queue.clone(),
+                self.egui_ctx.clone(),
+                volume,
+                open_new,
+            )
+        };
+        let page = match page {
+            Ok(page) => page,
+            Err(error) => {
+                eprintln!("[import] worker page failed: {error}");
+                self.browser.borrow_mut().import_status = "Не удалось запустить импорт".to_owned();
+                return;
+            },
+        };
+        let mut marker = crate::firefox_import::ImportMarker {
+            source: profile.display().to_string(),
+            ..Default::default()
+        };
+        if let Some(manager) = page.cookie_manager() {
+            let stats = crate::firefox_import::import_cookies(&manager, &profile);
+            marker.cookies_total = stats.total;
+            marker.cookies_imported = stats.imported;
+            marker.cookies_partitioned = stats.skipped_partitioned;
+            marker.cookies_expired = stats.skipped_expired;
+            marker.cookies_failed = stats.failed + stats.skipped_invalid;
+            eprintln!(
+                "[import] cookies total={} imported={} partitioned={} expired={} failed={}",
+                stats.total,
+                stats.imported,
+                stats.skipped_partitioned,
+                stats.skipped_expired,
+                stats.failed + stats.skipped_invalid
+            );
+        } else {
+            eprintln!("[import] cookie manager unavailable");
+        }
+        let (entries, ls_stats) = crate::firefox_import::read_local_storage(&profile);
+        marker.localstorage_origins = ls_stats.origins;
+        marker.localstorage_keys = ls_stats.keys;
+        marker.localstorage_skipped = ls_stats.skipped_rows;
+        eprintln!(
+            "[import] localStorage origins={} keys={} skipped_dirs={} skipped_rows={}",
+            ls_stats.origins, ls_stats.keys, ls_stats.skipped_dirs, ls_stats.skipped_rows
+        );
+        let mut grouped: HashMap<String, Vec<crate::firefox_import::LsEntry>> = HashMap::new();
+        for entry in entries {
+            grouped.entry(entry.origin.clone()).or_default().push(entry);
+        }
+        let mut origins: Vec<(String, Vec<crate::firefox_import::LsEntry>)> =
+            grouped.into_iter().collect();
+        origins.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
+        let phase = if origins.is_empty() {
+            ImportPhase::Done
+        } else {
+            ImportPhase::Idle
+        };
+        page.intercept_resources_with_html();
+        page.cdp("DOMStorage.enable", "{}", |res, _| {
+            if let Err(err) = res {
+                eprintln!("[import] DOMStorage.enable failed: {err}");
+            }
+        });
+        self.browser.borrow_mut().import_status = "Импорт из Firefox…".to_owned();
+        *self.import_worker.borrow_mut() = Some(ImportWorker {
+            page,
+            origins,
+            current: 0,
+            phase,
+            pending: Arc::new(AtomicUsize::new(0)),
+            errors: Arc::new(AtomicUsize::new(0)),
+            marker,
+            started: Instant::now(),
+            nav_started: Instant::now(),
+        });
+        self.request_repaint();
+    }
+
+    fn start_import_origin(worker: &mut ImportWorker) {
+        let origin = worker.origins[worker.current].0.clone();
+        worker.phase = ImportPhase::Loading;
+        worker.nav_started = Instant::now();
+        worker.page.load(&format!("{origin}/"));
+    }
+
+    fn advance_import_origin(worker: &mut ImportWorker) {
+        if worker.current + 1 < worker.origins.len() {
+            worker.current += 1;
+            Self::start_import_origin(worker);
+        } else {
+            worker.phase = ImportPhase::Done;
+        }
+    }
+
+    fn import_origin_loaded(&self) {
+        let mut guard = self.import_worker.borrow_mut();
+        let Some(worker) = guard.as_mut() else {
+            return;
+        };
+        if worker.phase != ImportPhase::Loading {
+            return;
+        }
+        let origin = worker.origins[worker.current].0.clone();
+        let entries = &worker.origins[worker.current].1;
+        worker.pending.store(entries.len(), Ordering::Relaxed);
+        worker.phase = ImportPhase::Writing;
+        if entries.is_empty() {
+            return;
+        }
+        let pending = worker.pending.clone();
+        let errors = worker.errors.clone();
+        let ctx = self.egui_ctx.clone();
+        for entry in entries {
+            let params = serde_json::json!({
+                "storageId": {
+                    "securityOrigin": origin,
+                    "isLocalStorage": true
+                },
+                "key": entry.key,
+                "value": entry.value
+            })
+            .to_string();
+            let p = pending.clone();
+            let e = errors.clone();
+            let ctx = ctx.clone();
+            worker
+                .page
+                .cdp("DOMStorage.setDOMStorageItem", &params, move |res, _| {
+                    if let Err(err) = res {
+                        if e.fetch_add(1, Ordering::Relaxed) < 5 {
+                            eprintln!("[import] setDOMStorageItem failed: {err}");
+                        }
+                    }
+                    if p.fetch_sub(1, Ordering::Relaxed) == 1 {
+                        ctx.request_repaint();
+                    }
+                });
+        }
+    }
+
+    fn finish_firefox_import(&self) {
+        let mut guard = self.import_worker.borrow_mut();
+        let Some(worker) = guard.as_mut() else {
+            return;
+        };
+        let elapsed = worker.started.elapsed();
+        if elapsed.as_secs() >= 90 {
+            worker.phase = ImportPhase::Done;
+        } else {
+            let phase = worker.phase;
+            match phase {
+                ImportPhase::Idle => {
+                    if worker.started.elapsed().as_millis() >= 300 {
+                        Self::start_import_origin(worker);
+                    }
+                },
+                ImportPhase::Loading => {
+                    if worker.nav_started.elapsed().as_millis() >= 4000 {
+                        worker.errors.fetch_add(1, Ordering::Relaxed);
+                        Self::advance_import_origin(worker);
+                    }
+                },
+                ImportPhase::Writing => {
+                    if worker.pending.load(Ordering::Relaxed) == 0 {
+                        Self::advance_import_origin(worker);
+                    }
+                },
+                ImportPhase::Done => {},
+            }
+        }
+        if worker.phase != ImportPhase::Done {
+            self.egui_ctx.request_repaint();
+            return;
+        }
+        let worker = guard.take().expect("import worker present");
+        drop(guard);
+        let left = worker.pending.load(Ordering::Relaxed);
+        let errors = worker.errors.load(Ordering::Relaxed);
+        let mut marker = worker.marker.clone();
+        marker.imported_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        crate::firefox_import::write_marker(&marker);
+        eprintln!(
+            "[import] finished in {} ms pending={left} errors={errors} cookies={}/{} ls_origins={} ls_keys={}",
+            worker.started.elapsed().as_millis(),
+            marker.cookies_imported,
+            marker.cookies_total,
+            marker.localstorage_origins,
+            marker.localstorage_keys
+        );
+        self.browser.borrow_mut().import_status = format!(
+            "Импортировано из Firefox: cookies {} из {}, ключей localStorage {}",
+            marker.cookies_imported, marker.cookies_total, marker.localstorage_keys
+        );
+        drop(worker);
+        self.request_repaint();
+    }
+
     pub fn maintenance(self: &Rc<Self>) {
+        self.finish_firefox_import();
         let now = Instant::now();
         let suspend: Vec<Rc<Page>> = {
             let browser = self.browser.borrow();
@@ -1925,6 +2194,10 @@ impl AppCore {
                     .set_open_new_in_current(enabled);
                 self.apply_page_prefs_all();
                 self.request_repaint();
+            },
+            Action::ImportFirefox => {
+                let _ = std::fs::remove_file(crate::firefox_import::marker_path());
+                self.start_firefox_import();
             },
             Action::SetRestoreSession(enabled) => {
                 self.browser

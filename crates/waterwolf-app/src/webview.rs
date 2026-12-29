@@ -51,7 +51,9 @@ pub enum WebEvent {
 
 pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
     if std::env::var_os("WATERWOLF_DEBUG_WEB").is_some() {
-        eprintln!("[web] {event:?}");
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = START.get_or_init(std::time::Instant::now).elapsed().as_millis();
+        eprintln!("[web] {elapsed:>6}ms {event:?}");
     }
     if let Ok(mut list) = queue.lock() {
         list.push(event);
@@ -281,6 +283,79 @@ impl Page {
 
     pub fn eval(&self, script: &str) {
         let _ = self.webview.evaluate_script(script);
+    }
+
+    pub fn cdp(
+        &self,
+        method: &str,
+        params: &str,
+        callback: impl FnOnce(std::result::Result<(), String>, String) + 'static,
+    ) {
+        let method = windows::core::HSTRING::from(method);
+        let params = windows::core::HSTRING::from(params);
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+            move |result, json| {
+                callback(result.map_err(|error| format!("{error:?}")), json);
+                Ok(())
+            },
+        ));
+        unsafe {
+            let _ = self
+                .core
+                .CallDevToolsProtocolMethod(&method, &params, &handler);
+        }
+    }
+
+    /// Answer every resource request of this page with a tiny local HTML
+    /// document, so a hidden import page can take on any origin without
+    /// touching the network.
+    pub fn intercept_resources_with_html(&self) {
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+        let env = self.webview.environment();
+        let html: &'static [u8] = b"<!doctype html><html><head><meta charset=\"utf-8\"><title>Waterwolf import</title></head><body></body></html>";
+        unsafe {
+            let filter = windows::core::HSTRING::from("*");
+            if let Ok(core) = self.core.cast::<ICoreWebView2_22>() {
+                let _ = core.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                    &filter,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+                );
+            } else {
+                let _ = self
+                    .core
+                    .AddWebResourceRequestedFilter(&filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+            }
+            let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let headers = windows::core::HSTRING::from(
+                    "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store",
+                );
+                let status = windows::core::HSTRING::from("OK");
+                let stream = SHCreateMemStream(Some(html));
+                if let Ok(response) = env.CreateWebResourceResponse(
+                    stream.as_ref(),
+                    200,
+                    &status,
+                    &headers,
+                ) {
+                    let _ = args.SetResponse(&response);
+                }
+                Ok(())
+            }));
+            let _ = self
+                .core
+                .add_WebResourceRequested(&handler, std::ptr::null_mut());
+        }
+    }
+
+    pub fn cookie_manager(&self) -> Option<ICoreWebView2CookieManager> {
+        unsafe {
+            let core: ICoreWebView2_2 = self.core.cast().ok()?;
+            core.CookieManager().ok()
+        }
     }
 
     pub fn debug_eval(&self, script: &str) {
