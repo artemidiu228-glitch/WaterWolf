@@ -207,6 +207,13 @@ pub struct Browser {
     pub omni_selected: Option<usize>,
     pub omni_dismissed: bool,
     pub omni_prev_text: String,
+    /// User settings: search engine, home page.
+    pub settings: crate::settings::Settings,
+    /// Edit buffers of the `waterwolf://settings` page.
+    pub settings_home_input: String,
+    pub settings_search_input: String,
+    /// True while fullscreen was requested by page content.
+    pub page_fullscreen: bool,
 }
 
 impl Browser {
@@ -249,6 +256,10 @@ impl Browser {
             omni_selected: None,
             omni_dismissed: false,
             omni_prev_text: String::new(),
+            settings: crate::settings::Settings::load(),
+            settings_home_input: String::new(),
+            settings_search_input: String::new(),
+            page_fullscreen: false,
         }
     }
 
@@ -309,6 +320,13 @@ pub enum Action {
     ToggleBookmark,
     OpenHistory,
     OpenBookmarks,
+    OpenSettings,
+    Home,
+    SetSearchEngine {
+        template: String,
+        name: String,
+    },
+    SetHomepage(String),
     ClearHistory,
     RemoveBookmark(String),
     ToggleFullscreen,
@@ -329,6 +347,8 @@ pub struct AppCore {
     pub window_context: Rc<WindowRenderingContext>,
     pub browser: RefCell<Browser>,
     pub scale_factor: Cell<f32>,
+    /// Whether the window was maximized before entering fullscreen.
+    fullscreen_restore_maximized: Cell<bool>,
     last_window_title: RefCell<String>,
 }
 
@@ -348,6 +368,7 @@ impl AppCore {
             window_context,
             browser: RefCell::new(Browser::new(wake)),
             scale_factor: Cell::new(scale_factor),
+            fullscreen_restore_maximized: Cell::new(false),
             last_window_title: RefCell::new(String::new()),
         })
     }
@@ -950,7 +971,8 @@ impl AppCore {
     // ── Navigation ────────────────────────────────────────────────────────
 
     pub fn navigate_active(self: &Rc<Self>, input: &str) {
-        let Some(url) = normalize_url(input) else {
+        let settings = self.browser.borrow().settings.clone();
+        let Some(url) = normalize_url(input, &settings) else {
             return;
         };
         let index = self.browser.borrow().active;
@@ -991,6 +1013,7 @@ impl AppCore {
         match url.host_str() {
             Some("history") => "История",
             Some("bookmarks") => "Закладки",
+            Some("settings") => "Настройки",
             _ => "Waterwolf",
         }
     }
@@ -1025,6 +1048,19 @@ impl AppCore {
             browser.find_query.clear();
             browser.find_counter.clear();
             browser.find_sent_query.clear();
+            if url.host_str() == Some("settings") {
+                browser.settings_home_input = browser.settings.homepage.clone();
+                let template = browser.settings.search_template.clone();
+                browser.settings_search_input =
+                    if crate::settings::SEARCH_ENGINES
+                        .iter()
+                        .any(|engine| engine.template == template)
+                    {
+                        String::new()
+                    } else {
+                        template
+                    };
+            }
         }
         browser.menu_open = false;
         browser.session_dirty = true;
@@ -1040,6 +1076,75 @@ impl AppCore {
         };
         let index = self.browser.borrow().active;
         self.navigate_index(index, url);
+    }
+
+    /// Home button: open the configured home page, or the built-in start page.
+    fn go_home(self: &Rc<Self>) {
+        let (homepage, has_webview) = {
+            let browser = self.browser.borrow();
+            (
+                browser.settings.homepage.clone(),
+                browser
+                    .active_tab()
+                    .is_some_and(|tab| tab.webview.is_some()),
+            )
+        };
+        if !homepage.trim().is_empty() {
+            self.navigate_active(homepage.trim());
+        } else if has_webview {
+            self.new_tab();
+        } else {
+            let mut browser = self.browser.borrow_mut();
+            browser.focus_start_search = true;
+            browser.webview_focused = false;
+            drop(browser);
+            self.window.request_redraw();
+        }
+    }
+
+    /// Enter borderless fullscreen covering the whole monitor (F11 or a page
+    /// request). A maximized window keeps its work-area size when switched to
+    /// fullscreen, so it is restored first and maximized again on exit.
+    pub fn enter_fullscreen(&self) {
+        if self.window.fullscreen().is_some() {
+            return;
+        }
+        if self.window.is_maximized() {
+            self.fullscreen_restore_maximized.set(true);
+            self.window.set_maximized(false);
+        } else {
+            self.fullscreen_restore_maximized.set(false);
+        }
+        self.window
+            .set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        self.window
+            .set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+    }
+
+    pub fn exit_fullscreen(&self) {
+        if self.window.fullscreen().is_none() {
+            return;
+        }
+        self.window.set_fullscreen(None);
+        self.window
+            .set_window_level(winit::window::WindowLevel::Normal);
+        if self.fullscreen_restore_maximized.replace(false) {
+            self.window.set_maximized(true);
+        }
+    }
+
+    /// Fullscreen requested (or left) by page content, e.g. a video player.
+    pub fn on_page_fullscreen(self: &Rc<Self>, is_fullscreen: bool) {
+        if is_fullscreen {
+            self.browser.borrow_mut().page_fullscreen = true;
+            self.enter_fullscreen();
+        } else {
+            let was = std::mem::replace(&mut self.browser.borrow_mut().page_fullscreen, false);
+            if was {
+                self.exit_fullscreen();
+            }
+        }
+        self.window.request_redraw();
     }
 
     // ── Find in page ──────────────────────────────────────────────────────
@@ -1372,6 +1477,19 @@ impl AppCore {
             Action::ToggleBookmark => self.toggle_bookmark(),
             Action::OpenHistory => self.open_internal("history"),
             Action::OpenBookmarks => self.open_internal("bookmarks"),
+            Action::OpenSettings => self.open_internal("settings"),
+            Action::Home => self.go_home(),
+            Action::SetSearchEngine { template, name } => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_search(&template, &name);
+                self.window.request_redraw();
+            },
+            Action::SetHomepage(homepage) => {
+                self.browser.borrow_mut().settings.set_homepage(&homepage);
+                self.window.request_redraw();
+            },
             Action::ClearHistory => {
                 self.browser.borrow_mut().store.clear_history();
                 self.window.request_redraw();
@@ -1608,11 +1726,15 @@ impl AppCore {
             EmbedderControl::FilePicker(picker) => {
                 browser.controls.file_picker = Some(picker);
             },
-            // Tooltips, colour pickers and IME requests are not shown yet;
-            // dropping the control resolves it the "cancel" way.
-            EmbedderControl::Tooltip(_)
-            | EmbedderControl::ColorPicker(_)
-            | EmbedderControl::InputMethod(_) => {},
+            EmbedderControl::ColorPicker(picker) => {
+                browser.controls.select = None;
+                browser.controls.context_menu = None;
+                browser.controls.color_edit = None;
+                browser.controls.color_picker = Some(picker);
+            },
+            // Tooltips and IME requests are not shown yet; dropping the
+            // control resolves it the "cancel" way.
+            EmbedderControl::Tooltip(_) | EmbedderControl::InputMethod(_) => {},
         }
         drop(browser);
         self.window.request_redraw();
@@ -1730,6 +1852,12 @@ impl WebViewDelegate for TabDelegate {
         request.deny();
     }
 
+    fn notify_fullscreen_state_changed(&self, _webview: WebView, is_fullscreen: bool) {
+        if let Some(core) = self.core.upgrade() {
+            core.on_page_fullscreen(is_fullscreen);
+        }
+    }
+
     fn show_console_message(
         &self,
         _webview: WebView,
@@ -1748,17 +1876,6 @@ impl WebViewDelegate for TabDelegate {
 }
 
 // ── URL helpers ───────────────────────────────────────────────────────────
-
-/// Default search engine. DuckDuckGo is used because Google's results page
-/// relies on CSS container queries, which Servo 0.9's layout does not support
-/// yet (the page renders with its content shifted off-screen).
-pub const SEARCH_ENGINE: &str = "https://duckduckgo.com/";
-
-pub fn search_url(query: &str) -> Url {
-    let mut url = Url::parse(SEARCH_ENGINE).expect("valid search engine URL");
-    url.query_pairs_mut().append_pair("q", query);
-    url
-}
 
 /// URL for the omnibox: percent-encoded non-ASCII UTF-8 sequences are shown as
 /// readable characters (e.g. Cyrillic Wikipedia paths), ASCII escapes stay as-is.
@@ -1808,8 +1925,8 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 /// Turn omnibox / start page input into a URL: either a typed address or a
-/// search query for the default search engine.
-pub fn normalize_url(input: &str) -> Option<Url> {
+/// search query for the configured search engine.
+pub fn normalize_url(input: &str, settings: &crate::settings::Settings) -> Option<Url> {
     let text = input.trim();
     if text.is_empty() {
         return None;
@@ -1835,7 +1952,7 @@ pub fn normalize_url(input: &str) -> Option<Url> {
         }
     }
 
-    Some(search_url(text))
+    Some(settings.search(text))
 }
 
 /// Convert an embedder image (favicon) into an egui texture image.

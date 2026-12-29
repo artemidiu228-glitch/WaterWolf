@@ -20,7 +20,7 @@ use winit::keyboard::{
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 #[cfg(target_os = "windows")]
 use winit::platform::windows::WindowAttributesExtWindows;
-use winit::window::{CursorIcon, Fullscreen, ResizeDirection, Window, WindowId};
+use winit::window::{CursorIcon, ResizeDirection, Window, WindowId};
 
 use crate::engine::{Action, AppCore};
 use crate::keyutils::{keyboard_event_from_winit, keyboard_modifiers_from_winit_modifiers};
@@ -189,11 +189,19 @@ fn perform_window_action(core: &Rc<AppCore>, action: &Action) -> bool {
             true
         },
         Action::ToggleFullscreen => {
-            let window = &core.window;
-            if window.fullscreen().is_some() {
-                window.set_fullscreen(None);
+            if core.window.fullscreen().is_some() {
+                core.exit_fullscreen();
+                let page_fullscreen = std::mem::replace(
+                    &mut core.browser.borrow_mut().page_fullscreen,
+                    false,
+                );
+                if page_fullscreen {
+                    if let Some(webview) = core.active_webview() {
+                        webview.exit_fullscreen();
+                    }
+                }
             } else {
-                window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                core.enter_fullscreen();
             }
             true
         },
@@ -605,6 +613,10 @@ fn handle_input(event_loop: &ActiveEventLoop, running: &mut Running, event: Wind
                     }
                     if about_open {
                         core.perform(Action::CloseAbout);
+                        return;
+                    }
+                    if core.window.fullscreen().is_some() {
+                        execute_action(event_loop, running, Action::ToggleFullscreen);
                         return;
                     }
                     if core.browser.borrow().active_tab().is_some_and(|tab| tab.is_loading()) {

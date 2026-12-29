@@ -12,6 +12,7 @@ mod favicons;
 mod filedialog;
 mod input;
 mod keyutils;
+mod settings;
 mod store;
 mod theme;
 mod ui;

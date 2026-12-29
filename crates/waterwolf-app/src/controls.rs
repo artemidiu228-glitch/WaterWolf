@@ -1,7 +1,7 @@
 //! Embedder controls requested by page content: `<select>` dropdowns,
 //! `alert`/`confirm`/`prompt` dialogs and the page context menu.
 
-use servo::{ContextMenu, EmbedderControlId, FilePicker, SelectElement, SimpleDialog};
+use servo::{ColorPicker, ContextMenu, EmbedderControlId, FilePicker, SelectElement, SimpleDialog};
 
 pub struct DialogState {
     pub id: EmbedderControlId,
@@ -19,6 +19,10 @@ pub struct Controls {
     pub context_menu: Option<ContextMenu>,
     /// Pending `<input type=file>` request; handled with the native dialog.
     pub file_picker: Option<FilePicker>,
+    /// Pending `<input type=color>` request; edited in the built-in picker.
+    pub color_picker: Option<ColorPicker>,
+    /// RGB being edited in the color picker popup.
+    pub color_edit: Option<[u8; 3]>,
     /// Screen-space (egui points) rectangle of the open popup; clicks inside it
     /// belong to egui, clicks outside dismiss the popup.
     pub rect: egui::Rect,
@@ -34,6 +38,8 @@ impl Default for Controls {
             dialog: None,
             context_menu: None,
             file_picker: None,
+            color_picker: None,
+            color_edit: None,
             rect: egui::Rect::NOTHING,
             sync_focus: false,
         }
@@ -42,7 +48,10 @@ impl Default for Controls {
 
 impl Controls {
     pub fn is_open(&self) -> bool {
-        self.select.is_some() || self.dialog.is_some() || self.context_menu.is_some()
+        self.select.is_some()
+            || self.dialog.is_some()
+            || self.context_menu.is_some()
+            || self.color_picker.is_some()
     }
 
     /// Close dropdowns and the context menu without changing the page state.
@@ -50,6 +59,8 @@ impl Controls {
         self.select = None;
         self.select_multi.clear();
         self.context_menu = None;
+        self.color_picker = None;
+        self.color_edit = None;
     }
 
     /// Close everything, including a modal dialog (treated as Cancel).
@@ -68,6 +79,10 @@ impl Controls {
         }
         if self.dialog.as_ref().is_some_and(|dialog| dialog.id == id) {
             self.dialog = None;
+        }
+        if self.color_picker.as_ref().is_some_and(|picker| picker.id() == id) {
+            self.color_picker = None;
+            self.color_edit = None;
         }
     }
 }
