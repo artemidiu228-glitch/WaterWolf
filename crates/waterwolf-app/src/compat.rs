@@ -70,8 +70,128 @@ const WEB_ANIMATIONS_SHIM: &str = r#"(function () {
 /// containers) so the match is centered, and returns `"index/total"` (or
 /// `"0/0"`). `__wwClearFind()` clears the selection and the overlay.
 const FIND_SCRIPT: &str = r#"(function () {
-  var state = { query: '', matches: [], index: 0, range: null };
+  var state = { query: '', matches: [], index: 0, range: null, metric: null };
   var overlay = null;
+  function parentOf(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    var p = node.parentNode;
+    if (p && p.host) return p.host;
+    return null;
+  }
+  function cloneRect(r) {
+    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  }
+  function validRect(r) {
+    return !!r && (r.width > 0 || r.height > 0);
+  }
+  function rawRangeRect(range) {
+    if (!range) return null;
+    try {
+      var r = range.getBoundingClientRect();
+      return validRect(r) ? cloneRect(r) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function measureMarker(match) {
+    var node = match.node;
+    var parent = node.parentNode;
+    if (!parent || typeof parent.insertBefore !== 'function') return null;
+    if (parent.namespaceURI && parent.namespaceURI !== 'http://www.w3.org/1999/xhtml') return null;
+    var text = node.nodeValue || '';
+    if (match.start < 0 || match.end > text.length || match.start >= match.end) return null;
+    var span = document.createElement('span');
+    span.style.cssText =
+      'display:inline !important;margin:0 !important;padding:0 !important;' +
+      'border:0 !important;background:none !important;float:none !important;' +
+      'position:static !important;width:auto !important;height:auto !important;';
+    var mid = null, after = null;
+    try {
+      after = node.splitText(match.end);
+      mid = node.splitText(match.start);
+      parent.insertBefore(span, mid);
+      span.appendChild(mid);
+      var r = span.getBoundingClientRect();
+      return validRect(r) ? cloneRect(r) : null;
+    } catch (e) {
+      return null;
+    } finally {
+      try {
+        if (mid && span.parentNode) span.parentNode.insertBefore(mid, span);
+        if (span.parentNode) span.parentNode.removeChild(span);
+        node.nodeValue = text;
+        if (mid && mid.parentNode) mid.parentNode.removeChild(mid);
+        if (after && after.parentNode) after.parentNode.removeChild(after);
+      } catch (e) {}
+    }
+  }
+  function scrollSnapshot(match) {
+    var list = [];
+    var el = parentOf(match.node);
+    var guard = 0;
+    while (el && el !== document.documentElement && el !== document.body && guard++ < 40) {
+      try {
+        var style = window.getComputedStyle(el);
+        var oy = style.overflowY;
+        var ox = style.overflowX;
+        var isY = oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+        var isX = ox === 'auto' || ox === 'scroll' || ox === 'overlay';
+        if (isY || isX) list.push({ el: el, top: el.scrollTop, left: el.scrollLeft });
+      } catch (e) {}
+      el = parentOf(el);
+    }
+    return list;
+  }
+  function measureMatch(match) {
+    state.metric = null;
+    if (!match) return;
+    var marker = measureMarker(match);
+    if (!marker) return;
+    var fixed = false;
+    var el = parentOf(match.node);
+    var guard = 0;
+    while (el && guard++ < 40) {
+      try {
+        if (window.getComputedStyle(el).position === 'fixed') {
+          fixed = true;
+          break;
+        }
+      } catch (e) {}
+      el = parentOf(el);
+    }
+    state.metric = {
+      rect: marker,
+      scrolls: scrollSnapshot(match),
+      wx: fixed ? 0 : (window.scrollX || 0),
+      wy: fixed ? 0 : (window.scrollY || 0),
+      fixed: fixed
+    };
+  }
+  function currentRect() {
+    if (!state.range) return null;
+    var m = state.metric;
+    if (!m) return rawRangeRect(state.range);
+    var rect = {
+      left: m.rect.left,
+      top: m.rect.top,
+      width: m.rect.width,
+      height: m.rect.height
+    };
+    if (!m.fixed) {
+      rect.top -= ((window.scrollY || 0) - m.wy);
+      rect.left -= ((window.scrollX || 0) - m.wx);
+    }
+    var scrolls = m.scrolls || [];
+    for (var i = 0; i < scrolls.length; i++) {
+      var s = scrolls[i];
+      try {
+        rect.top -= (s.el.scrollTop - s.top);
+        rect.left -= (s.el.scrollLeft - s.left);
+      } catch (e) {}
+    }
+    return rect;
+  }
   function ensureOverlay() {
     if (overlay && overlay.parentNode) return overlay;
     overlay = document.getElementById('__ww-find-highlight');
@@ -96,7 +216,7 @@ const FIND_SCRIPT: &str = r#"(function () {
       return;
     }
     try {
-      var rect = state.range.getBoundingClientRect();
+      var rect = currentRect();
       if (!rect || (rect.width <= 0 && rect.height <= 0)) {
         hideOverlay();
         return;
@@ -156,6 +276,7 @@ const FIND_SCRIPT: &str = r#"(function () {
     state.matches = [];
     state.index = 0;
     state.range = null;
+    state.metric = null;
     var needle = query.toLowerCase();
     if (!needle) return;
     var nodes = collect();
@@ -170,21 +291,12 @@ const FIND_SCRIPT: &str = r#"(function () {
       }
     }
   }
-  function rangeRect() {
-    if (!state.range) return null;
-    try {
-      var r = state.range.getBoundingClientRect();
-      return r && (r.width > 0 || r.height > 0) ? r : null;
-    } catch (e) {
-      return null;
-    }
-  }
   function scrollToCurrent() {
     var match = state.matches[state.index];
     if (!match) return;
-    var node = match.node.parentElement;
+    var node = parentOf(match.node);
     var guard = 0;
-    while (node && node !== document.documentElement && guard++ < 40) {
+    while (node && node !== document.documentElement && node !== document.body && guard++ < 40) {
       try {
         var style = window.getComputedStyle(node);
         var oy = style.overflowY;
@@ -194,20 +306,22 @@ const FIND_SCRIPT: &str = r#"(function () {
         var canX = (ox === 'auto' || ox === 'scroll' || ox === 'overlay') &&
           node.scrollWidth > node.clientWidth + 1;
         if (canY || canX) {
-          var r = rangeRect();
+          var r = currentRect();
           if (!r) break;
           var box = node.getBoundingClientRect();
           if (canY) {
-            node.scrollTop += (r.top + r.height / 2) - (box.top + node.clientHeight / 2);
+            var dyBox = (r.top + r.height / 2) - (box.top + node.clientHeight / 2);
+            if (Math.abs(dyBox) > 1) node.scrollTop += dyBox;
           }
           if (canX) {
-            node.scrollLeft += (r.left + r.width / 2) - (box.left + node.clientWidth / 2);
+            var dxBox = (r.left + r.width / 2) - (box.left + node.clientWidth / 2);
+            if (Math.abs(dxBox) > 1) node.scrollLeft += dxBox;
           }
         }
       } catch (e) {}
-      node = node.parentElement;
+      node = parentOf(node);
     }
-    var r = rangeRect();
+    var r = currentRect();
     if (r) {
       var dy = (r.top + r.height / 2) - window.innerHeight / 2;
       if (Math.abs(dy) > 1) window.scrollBy(0, dy);
@@ -223,6 +337,7 @@ const FIND_SCRIPT: &str = r#"(function () {
   function highlight(scroll) {
     var match = state.matches[state.index];
     if (!match) return;
+    measureMatch(match);
     try {
       var range = document.createRange();
       range.setStart(match.node, match.start);
@@ -239,12 +354,12 @@ const FIND_SCRIPT: &str = r#"(function () {
     if (scroll) scrollToCurrent();
     else updateOverlay();
   }
-  window.addEventListener('scroll', function () {
+  function onViewportChange() {
     if (state.range) updateOverlay();
-  }, true);
-  window.addEventListener('resize', function () {
-    if (state.range) updateOverlay();
-  });
+  }
+  window.addEventListener('scroll', onViewportChange, true);
+  document.addEventListener('scroll', onViewportChange, true);
+  window.addEventListener('resize', onViewportChange);
   window.__wwFind = function (query, dir) {
     query = String(query === undefined || query === null ? '' : query);
     if (!query) {
@@ -268,6 +383,7 @@ const FIND_SCRIPT: &str = r#"(function () {
     state.matches = [];
     state.index = 0;
     state.range = null;
+    state.metric = null;
     hideOverlay();
     try {
       var selection = window.getSelection();

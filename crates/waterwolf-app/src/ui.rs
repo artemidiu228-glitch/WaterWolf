@@ -1593,7 +1593,7 @@ fn draw_start_page(
     painter.text(
         pos2(center_x, rect.bottom() - 22.0),
         Align2::CENTER_CENTER,
-        "Waterwolf 0.5 · движок Servo · Rust",
+        "Waterwolf 0.5.1 · движок Servo · Rust",
         theme::font(11.5),
         theme::TEXT_FAINT,
     );
@@ -1813,7 +1813,7 @@ fn draw_about(ctx: &egui::Context, browser: &Browser, actions: &mut Vec<Action>)
                         .color(theme::TEXT),
                 );
                 ui.label(
-                    egui::RichText::new("Версия 0.5.0 · личный браузер")
+                    egui::RichText::new("Версия 0.5.1 · личный браузер")
                         .size(12.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -3938,7 +3938,7 @@ fn draw_settings_page(
                                 ui.add_space(10.0);
                                 settings_card(ui, "О браузере", |ui| {
                                     ui.label(
-                                        egui::RichText::new("Waterwolf 0.5.0 · движок Servo 0.9")
+                                        egui::RichText::new("Waterwolf 0.5.1 · движок Servo 0.9")
                                             .font(theme::font(12.5))
                                             .color(theme::TEXT_MUTED),
                                     );
