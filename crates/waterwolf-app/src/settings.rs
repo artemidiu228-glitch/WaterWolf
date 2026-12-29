@@ -51,6 +51,33 @@ pub struct Settings {
     /// Restore the tabs of the previous session on startup.
     #[serde(default = "default_true")]
     pub restore_session: bool,
+    /// Default page zoom (1.0 = 100%).
+    #[serde(default = "default_zoom")]
+    pub default_zoom: f32,
+    /// Run JavaScript on pages.
+    #[serde(default = "default_true")]
+    pub javascript_enabled: bool,
+    /// Native page context menu (Chromium).
+    #[serde(default = "default_true")]
+    pub context_menu_enabled: bool,
+    /// General form autofill in WebView2.
+    #[serde(default = "default_true")]
+    pub autofill_enabled: bool,
+    /// Password autosave in WebView2.
+    #[serde(default = "default_true")]
+    pub password_save: bool,
+    /// WebView2 tracking prevention level: 0 off, 1 basic, 2 balanced, 3 strict.
+    #[serde(default = "default_tracking")]
+    pub tracking_prevention: u8,
+    /// Default download folder; empty means the system Downloads folder.
+    #[serde(default)]
+    pub download_folder: String,
+    /// Clear cookies and site data on the next launch after exiting.
+    #[serde(default)]
+    pub clear_on_exit: bool,
+    /// Memory budget in MiB for automatic tab unloading (0 = disabled).
+    #[serde(default = "default_memory_budget")]
+    pub memory_budget_mb: u32,
 }
 
 fn default_template() -> String {
@@ -69,6 +96,18 @@ fn default_true() -> bool {
     true
 }
 
+fn default_zoom() -> f32 {
+    1.0
+}
+
+fn default_tracking() -> u8 {
+    2
+}
+
+fn default_memory_budget() -> u32 {
+    512
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -79,6 +118,15 @@ impl Default for Settings {
             vertical_tabs: false,
             open_new_in_current: true,
             restore_session: true,
+            default_zoom: default_zoom(),
+            javascript_enabled: true,
+            context_menu_enabled: true,
+            autofill_enabled: true,
+            password_save: true,
+            tracking_prevention: default_tracking(),
+            download_folder: String::new(),
+            clear_on_exit: false,
+            memory_budget_mb: default_memory_budget(),
         }
     }
 }
@@ -101,6 +149,13 @@ impl Settings {
             settings.volume = default_volume();
         }
         settings.volume = settings.volume.clamp(0.0, 1.0);
+        if !settings.default_zoom.is_finite() {
+            settings.default_zoom = default_zoom();
+        }
+        settings.default_zoom = settings.default_zoom.clamp(0.5, 2.0);
+        if settings.tracking_prevention > 3 {
+            settings.tracking_prevention = default_tracking();
+        }
         settings
     }
 
@@ -165,6 +220,56 @@ impl Settings {
 
     pub fn set_restore_session(&mut self, enabled: bool) {
         self.restore_session = enabled;
+        self.save();
+    }
+
+    pub fn set_default_zoom(&mut self, zoom: f32) {
+        self.default_zoom = if zoom.is_finite() {
+            zoom.clamp(0.5, 2.0)
+        } else {
+            default_zoom()
+        };
+        self.save();
+    }
+
+    pub fn set_javascript_enabled(&mut self, enabled: bool) {
+        self.javascript_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_context_menu_enabled(&mut self, enabled: bool) {
+        self.context_menu_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_autofill_enabled(&mut self, enabled: bool) {
+        self.autofill_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_password_save(&mut self, enabled: bool) {
+        self.password_save = enabled;
+        self.save();
+    }
+
+    pub fn set_tracking_prevention(&mut self, level: u8) {
+        self.tracking_prevention = level.min(3);
+        self.save();
+    }
+
+    pub fn set_download_folder(&mut self, folder: &str) {
+        let folder = folder.trim().to_owned();
+        self.download_folder = folder;
+        self.save();
+    }
+
+    pub fn set_clear_on_exit(&mut self, enabled: bool) {
+        self.clear_on_exit = enabled;
+        self.save();
+    }
+
+    pub fn set_memory_budget(&mut self, mb: u32) {
+        self.memory_budget_mb = mb;
         self.save();
     }
 

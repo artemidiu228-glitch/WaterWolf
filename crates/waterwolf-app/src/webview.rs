@@ -47,6 +47,7 @@ pub enum WebEvent {
     Focus(u64, bool),
     Accelerator(u64, Action),
     FindResult(u64, String),
+    SiteDataCleared,
 }
 
 pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
@@ -235,13 +236,14 @@ impl Page {
         ctx: egui::Context,
         volume: f32,
         open_new_in_current: bool,
+        javascript_enabled: bool,
     ) -> std::result::Result<Rc<Self>, String> {
         let script = crate::compat::document_start_script(volume, open_new_in_current);
         let q_title = queue.clone();
         let ctx_title = ctx.clone();
         let q_new = queue.clone();
         let ctx_new = ctx.clone();
-        let builder = WebViewBuilder::new_with_web_context(web_context)
+        let mut builder = WebViewBuilder::new_with_web_context(web_context)
             .with_url(url)
             .with_visible(false)
             .with_focused(false)
@@ -257,6 +259,9 @@ impl Page {
                 push(&q_new, WebEvent::NewWindow(tab_id, uri), &ctx_new);
                 wry::NewWindowResponse::Deny
             });
+        if !javascript_enabled {
+            builder = builder.with_javascript_disabled();
+        }
         let webview = builder
             .build_as_child(parent)
             .map_err(|err| format!("WebView2: {err}"))?;
@@ -355,6 +360,69 @@ impl Page {
         unsafe {
             let core: ICoreWebView2_2 = self.core.cast().ok()?;
             core.CookieManager().ok()
+        }
+    }
+
+    pub fn apply_settings(&self, settings: &crate::settings::Settings) {
+        unsafe {
+            if let Ok(core_settings) = self.core.Settings() {
+                let _ = core_settings.SetAreDefaultContextMenusEnabled(settings.context_menu_enabled);
+                let _ = core_settings.SetIsScriptEnabled(settings.javascript_enabled);
+                if let Ok(settings4) = core_settings.cast::<ICoreWebView2Settings4>() {
+                    let _ = settings4.SetIsPasswordAutosaveEnabled(settings.password_save);
+                    let _ = settings4.SetIsGeneralAutofillEnabled(settings.autofill_enabled);
+                }
+            }
+            if let Ok(core13) = self.core.cast::<ICoreWebView2_13>() {
+                if let Ok(profile) = core13.Profile() {
+                    let folder = settings.download_folder.trim();
+                    if !folder.is_empty() {
+                        let folder = windows::core::HSTRING::from(folder);
+                        let _ = profile.SetDefaultDownloadFolderPath(&folder);
+                    }
+                    if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
+                        let level = match settings.tracking_prevention {
+                            0 => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+                            1 => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC,
+                            3 => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+                            _ => COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+                        };
+                        let _ = profile3.SetPreferredTrackingPreventionLevel(level);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn clear_site_data(&self, queue: WebQueue, ctx: egui::Context) {
+        unsafe {
+            let Ok(core13) = self.core.cast::<ICoreWebView2_13>() else {
+                return;
+            };
+            let Ok(profile) = core13.Profile() else {
+                return;
+            };
+            let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() else {
+                return;
+            };
+            let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_FILE_SYSTEMS
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_WEB_SQL
+                | COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                if let Err(err) = result {
+                    eprintln!("[clear] site data failed: {err:?}");
+                }
+                push(&queue, WebEvent::SiteDataCleared, &ctx);
+                Ok(())
+            }));
+            let _ = profile2.ClearBrowsingData(kinds, &handler);
         }
     }
 

@@ -533,7 +533,7 @@ fn draw_titlebar(
     draw_window_controls(ui, &painter, ctx, actions, width, top);
 }
 
-/// Firefox-style vertical tab sidebar on the left edge.
+/// Firefox-style compact vertical tab sidebar on the left edge.
 fn draw_vertical_tabs(
     ui: &mut Ui,
     ctx: &egui::Context,
@@ -559,22 +559,25 @@ fn draw_vertical_tabs(
     );
 
     let header = Rect::from_min_size(
-        pos2(sidebar.left() + 12.0, sidebar.top() + 8.0),
-        vec2(sidebar.width() - 24.0, 26.0),
+        pos2(sidebar.left() + 10.0, sidebar.top() + 5.0),
+        vec2(sidebar.width() - 20.0, 24.0),
     );
     painter.text(
         pos2(header.left() + 2.0, header.center().y),
         Align2::LEFT_CENTER,
         "Вкладки",
-        theme::font_semibold(12.5),
+        theme::font_semibold(11.5),
         theme::TEXT_MUTED,
     );
-    let plus_rect = Rect::from_center_size(pos2(header.right() - 13.0, header.center().y), vec2(26.0, 26.0));
+    let plus_rect = Rect::from_center_size(
+        pos2(header.right() - 10.0, header.center().y),
+        vec2(22.0, 22.0),
+    );
     let plus_resp = ui
         .interact(plus_rect, Id::unique("waterwolf-vtab-new"), Sense::click())
         .on_hover_text("Новая вкладка (Ctrl+T)");
     if plus_resp.hovered() {
-        painter.rect_filled(plus_rect, CornerRadius::same(6), theme::overlay(20));
+        painter.rect_filled(plus_rect, CornerRadius::same(5), theme::overlay(20));
     }
     let plus_color = if plus_resp.hovered() {
         theme::TEXT
@@ -582,19 +585,19 @@ fn draw_vertical_tabs(
         theme::TEXT_MUTED
     };
     let c = plus_rect.center();
-    let stroke = Stroke::new(1.7, plus_color);
-    painter.line_segment([pos2(c.x - 6.0, c.y), pos2(c.x + 6.0, c.y)], stroke);
-    painter.line_segment([pos2(c.x, c.y - 6.0), pos2(c.x, c.y + 6.0)], stroke);
+    let stroke = Stroke::new(1.6, plus_color);
+    painter.line_segment([pos2(c.x - 5.0, c.y), pos2(c.x + 5.0, c.y)], stroke);
+    painter.line_segment([pos2(c.x, c.y - 5.0), pos2(c.x, c.y + 5.0)], stroke);
     if plus_resp.clicked() {
         actions.push(Action::NewTab);
     }
 
     let list_rect = Rect::from_min_max(
-        pos2(sidebar.left() + 6.0, header.bottom() + 6.0),
-        pos2(sidebar.right() - 6.0, sidebar.bottom() - 6.0),
+        pos2(sidebar.left() + 4.0, header.bottom() + 4.0),
+        pos2(sidebar.right() - 4.0, sidebar.bottom() - 4.0),
     );
-    let row_h = 34.0;
-    let gap = 3.0;
+    let row_h = 28.0;
+    let gap = 2.0;
     let pointer = ctx.pointer_latest_pos();
     let tab_count = browser.tabs.len();
     ui.scope_builder(egui::UiBuilder::new().max_rect(list_rect), |ui| {
@@ -622,21 +625,21 @@ fn draw_vertical_tabs(
                         title.clone()
                     });
                     if active {
-                        painter.rect_filled(row_rect, CornerRadius::same(8), theme::overlay(28));
+                        painter.rect_filled(row_rect, CornerRadius::same(6), theme::overlay(28));
                     } else if resp.hovered() {
-                        painter.rect_filled(row_rect, CornerRadius::same(8), theme::overlay(14));
+                        painter.rect_filled(row_rect, CornerRadius::same(6), theme::overlay(14));
                     }
                     if browser.dragging_tab == Some(tab_id) {
-                        painter.rect_filled(row_rect, CornerRadius::same(8), theme::overlay(34));
+                        painter.rect_filled(row_rect, CornerRadius::same(6), theme::overlay(34));
                     }
                     let close_rect = Rect::from_center_size(
-                        pos2(row_rect.right() - 16.0, row_rect.center().y),
-                        vec2(22.0, 22.0),
+                        pos2(row_rect.right() - 13.0, row_rect.center().y),
+                        vec2(18.0, 18.0),
                     );
                     let show_close = active || resp.hovered();
                     let close_hovered = show_close && pointer.is_some_and(|p| close_rect.contains(p));
-                    let fav_center = pos2(row_rect.left() + 16.0, row_rect.center().y);
-                    let fav_rect = Rect::from_center_size(fav_center, vec2(16.0, 16.0));
+                    let fav_center = pos2(row_rect.left() + 14.0, row_rect.center().y);
+                    let fav_rect = Rect::from_center_size(fav_center, vec2(14.0, 14.0));
                     match favicon_tex {
                         Some(texture_id) => {
                             painter.image(texture_id, fav_rect, uv_full(), Color32::WHITE);
@@ -653,11 +656,11 @@ fn draw_vertical_tabs(
                             );
                         },
                     }
-                    let title_left = row_rect.left() + 30.0;
+                    let title_left = row_rect.left() + 25.0;
                     let title_right = if show_close {
-                        close_rect.left() - 2.0
+                        close_rect.left() - 1.0
                     } else {
-                        row_rect.right() - 8.0
+                        row_rect.right() - 6.0
                     };
                     let color = if active {
                         theme::TEXT
@@ -669,7 +672,7 @@ fn draw_vertical_tabs(
                     let galley = ellipsized(
                         &painter,
                         &title,
-                        theme::font(12.5),
+                        theme::font(12.0),
                         color,
                         (title_right - title_left).max(10.0),
                     );
@@ -680,19 +683,19 @@ fn draw_vertical_tabs(
                     );
                     if loading && !show_close {
                         painter.circle_filled(
-                            pos2(row_rect.right() - 10.0, row_rect.center().y),
-                            2.5,
+                            pos2(row_rect.right() - 9.0, row_rect.center().y),
+                            2.2,
                             theme::ACCENT,
                         );
                     }
                     if show_close {
                         if close_hovered {
-                            painter.rect_filled(close_rect, CornerRadius::same(6), theme::overlay(30));
+                            painter.rect_filled(close_rect, CornerRadius::same(4), theme::overlay(30));
                         }
                         let cc = close_rect.center();
-                        let s = 4.2;
+                        let s = 3.6;
                         let close_stroke = Stroke::new(
-                            1.6,
+                            1.5,
                             if close_hovered {
                                 theme::TEXT
                             } else {
@@ -3179,6 +3182,33 @@ fn settings_slider_row(ui: &mut Ui, label: &str, value: f32, id: Id) -> Option<f
     changed
 }
 
+fn settings_zoom_row(ui: &mut Ui, label: &str, value: f32, id: Id) -> Option<f32> {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    ui.painter().text(
+        pos2(rect.left() + 2.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::font(13.0),
+        theme::TEXT,
+    );
+    let pct = format!("{}%", (value * 100.0).round() as i32);
+    let slider_rect = Rect::from_min_max(
+        pos2(rect.right() - 196.0, rect.top() + 8.0),
+        pos2(rect.right() - 56.0, rect.bottom() - 8.0),
+    );
+    let normalized = ((value - 0.5) / 1.5).clamp(0.0, 1.0);
+    let (changed, resp) = slider_control(ui, slider_rect, id, normalized);
+    let _ = resp.on_hover_text(format!("Масштаб страниц: {pct}"));
+    ui.painter().text(
+        pos2(rect.right() - 2.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        pct,
+        theme::font(11.5),
+        theme::TEXT_MUTED,
+    );
+    changed.map(|value| (0.5 + value * 1.5).clamp(0.5, 2.0))
+}
+
 fn draw_settings_page(
     ui: &mut Ui,
     browser: &mut Browser,
@@ -3298,6 +3328,107 @@ fn draw_settings_page(
                                     });
                                 });
                                 ui.add_space(10.0);
+                                settings_card(ui, "Страница", |ui| {
+                                    if let Some(value) = settings_zoom_row(
+                                        ui,
+                                        "Масштаб по умолчанию",
+                                        browser.settings.default_zoom,
+                                        Id::unique("waterwolf-settings-zoom"),
+                                    ) {
+                                        actions.push(Action::SetDefaultZoom(value));
+                                    }
+                                    if settings_toggle_row(
+                                        ui,
+                                        "JavaScript",
+                                        "Скрипты на страницах; изменение применится после перезагрузки",
+                                        browser.settings.javascript_enabled,
+                                    ) {
+                                        actions.push(Action::SetJavascriptEnabled(
+                                            !browser.settings.javascript_enabled,
+                                        ));
+                                    }
+                                    if settings_toggle_row(
+                                        ui,
+                                        "Контекстное меню страниц",
+                                        "Стандартное меню Chromium по правому клику",
+                                        browser.settings.context_menu_enabled,
+                                    ) {
+                                        actions.push(Action::SetContextMenuEnabled(
+                                            !browser.settings.context_menu_enabled,
+                                        ));
+                                    }
+                                    if settings_toggle_row(
+                                        ui,
+                                        "Автозаполнение форм",
+                                        "Подсказки имён, адресов, email и телефонов",
+                                        browser.settings.autofill_enabled,
+                                    ) {
+                                        actions.push(Action::SetAutofillEnabled(
+                                            !browser.settings.autofill_enabled,
+                                        ));
+                                    }
+                                    if settings_toggle_row(
+                                        ui,
+                                        "Сохранять пароли",
+                                        "Предлагать сохранить пароль в WebView2",
+                                        browser.settings.password_save,
+                                    ) {
+                                        actions.push(Action::SetPasswordSave(
+                                            !browser.settings.password_save,
+                                        ));
+                                    }
+                                });
+                                ui.add_space(10.0);
+                                settings_card(ui, "Приватность и защита", |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Защита от отслеживания")
+                                            .font(theme::font(12.0))
+                                            .color(theme::TEXT_MUTED),
+                                    );
+                                    for (level, name, detail) in [
+                                        (0u8, "Выключено", "без фильтрации"),
+                                        (1u8, "Базовый", "минимум ограничений"),
+                                        (2u8, "Сбалансированный", "рекомендуется"),
+                                        (3u8, "Строгий", "максимум блокировок"),
+                                    ] {
+                                        if settings_radio_row(
+                                            ui,
+                                            name,
+                                            detail,
+                                            browser.settings.tracking_prevention == level,
+                                        ) {
+                                            actions.push(Action::SetTrackingPrevention(level));
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                    if settings_toggle_row(
+                                        ui,
+                                        "Очищать данные сайтов при выходе",
+                                        "При следующем запуске cookies, localStorage и кэш удаляются",
+                                        browser.settings.clear_on_exit,
+                                    ) {
+                                        actions.push(Action::SetClearOnExit(
+                                            !browser.settings.clear_on_exit,
+                                        ));
+                                    }
+                                    if settings_action_row(
+                                        ui,
+                                        "Данные сайтов",
+                                        "",
+                                        "Очистить",
+                                        86.0,
+                                    ) {
+                                        actions.push(Action::ClearSiteData);
+                                    }
+                                    if !browser.settings_status.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new(&browser.settings_status)
+                                                .font(theme::font(11.0))
+                                                .color(theme::TEXT_MUTED),
+                                        );
+                                    }
+                                });
+                                ui.add_space(10.0);
                                 settings_card(ui, "Вкладки", |ui| {
                                     if settings_toggle_row(
                                         ui,
@@ -3350,6 +3481,73 @@ fn draw_settings_page(
                                         .font(theme::font(11.0))
                                         .color(theme::TEXT_MUTED),
                                     );
+                                });
+                                ui.add_space(10.0);
+                                settings_card(ui, "Загрузки", |ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Папка для скачиваемых файлов; пусто — системная «Загрузки».",
+                                        )
+                                        .font(theme::font(11.0))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.add_space(5.0);
+                                    ui.horizontal(|ui| {
+                                        let buttons = if browser.settings.download_folder.is_empty() {
+                                            96.0
+                                        } else {
+                                            180.0
+                                        };
+                                        let edit_w = (ui.available_width() - buttons).max(100.0);
+                                        ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut browser.settings_download_input,
+                                            )
+                                            .font(theme::font(12.5))
+                                            .align(Align2::LEFT_CENTER)
+                                            .text_color(theme::TEXT)
+                                            .hint_text("C:\\Users\\…\\Downloads")
+                                            .desired_width(edit_w),
+                                        );
+                                        if text_button(ui, "Сохранить", 86.0) {
+                                            actions.push(Action::SetDownloadFolder(
+                                                browser.settings_download_input.clone(),
+                                            ));
+                                        }
+                                        if !browser.settings.download_folder.is_empty()
+                                            && text_button(ui, "Сброс", 76.0)
+                                        {
+                                            browser.settings_download_input.clear();
+                                            actions.push(Action::SetDownloadFolder(String::new()));
+                                        }
+                                    });
+                                });
+                                ui.add_space(10.0);
+                                settings_card(ui, "Производительность", |ui| {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Бюджет памяти: при превышении неактивные вкладки выгружаются из RAM и восстанавливаются при выборе.",
+                                        )
+                                        .font(theme::font(11.0))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                    for (mb, name) in [
+                                        (384u32, "384 МБ"),
+                                        (512u32, "512 МБ (по умолчанию)"),
+                                        (768u32, "768 МБ"),
+                                        (1024u32, "1 ГБ"),
+                                        (2048u32, "2 ГБ"),
+                                        (0u32, "Без ограничения"),
+                                    ] {
+                                        if settings_radio_row(
+                                            ui,
+                                            name,
+                                            "",
+                                            browser.settings.memory_budget_mb == mb,
+                                        ) {
+                                            actions.push(Action::SetMemoryBudget(mb));
+                                        }
+                                    }
                                 });
                                 ui.add_space(10.0);
                                 let history_count = browser.store.history.len();

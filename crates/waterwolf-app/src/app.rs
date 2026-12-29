@@ -148,6 +148,7 @@ struct App {
     last_maintenance: Instant,
     last_screen: egui::Rect,
     last_maximized: bool,
+    last_memory_log: Instant,
 }
 
 impl App {
@@ -172,6 +173,7 @@ impl App {
             last_maintenance: Instant::now(),
             last_screen: egui::Rect::NOTHING,
             last_maximized: false,
+            last_memory_log: Instant::now(),
         }
     }
 
@@ -265,6 +267,21 @@ impl App {
             core.save_session();
         }
         core.sync_downloads();
+        if std::env::var_os("WATERWOLF_DEBUG_MEMORY").is_some()
+            && self.last_memory_log.elapsed() >= Duration::from_secs(2)
+        {
+            self.last_memory_log = Instant::now();
+            let browser = core.browser.borrow();
+            let loaded = browser.tabs.iter().filter(|tab| tab.webview.is_some()).count();
+            let total = browser.tabs.len();
+            drop(browser);
+            eprintln!(
+                "[mem] total_mb={:.1} loaded={} tabs={}",
+                AppCore::memory_usage_bytes() as f64 / (1024.0 * 1024.0),
+                loaded,
+                total
+            );
+        }
         core.browser.borrow_mut().store.save_if_dirty();
         let pending_save = core.browser.borrow_mut().pending_save.take();
         if let Some(url) = pending_save {
@@ -615,6 +632,11 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        if self.core.browser.borrow().settings.clear_on_exit {
+            let dir = crate::app::profile_dir().join("WebView2");
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("clear-on-exit.pending"), b"1");
+        }
         self.core.save_session();
         self.core.browser.borrow_mut().store.save_if_dirty();
     }

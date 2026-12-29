@@ -19,7 +19,6 @@ const ZOOM_STEP: f32 = 1.1;
 const ZOOM_MIN: f32 = 0.3;
 const ZOOM_MAX: f32 = 5.0;
 
-const DEFAULT_MEMORY_BUDGET_MB: u64 = 512;
 const IDLE_SUSPEND_SECS: u64 = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +177,8 @@ pub struct Browser {
     pub volume_before_mute: f32,
     pub settings_home_input: String,
     pub settings_search_input: String,
+    pub settings_download_input: String,
+    pub settings_status: String,
     pub page_fullscreen: bool,
     pub import_status: String,
     pub library_query: String,
@@ -198,6 +199,7 @@ impl Browser {
         } else {
             1.0
         };
+        let settings_download_input = settings.download_folder.clone();
         Self {
             tabs: Vec::new(),
             active: 0,
@@ -237,6 +239,8 @@ impl Browser {
             volume_before_mute,
             settings_home_input: String::new(),
             settings_search_input: String::new(),
+            settings_download_input,
+            settings_status: String::new(),
             page_fullscreen: false,
             import_status: String::new(),
             library_query: String::new(),
@@ -318,6 +322,16 @@ pub enum Action {
     ToggleVerticalTabs,
     SetOpenNewInCurrent(bool),
     SetRestoreSession(bool),
+    SetDefaultZoom(f32),
+    SetJavascriptEnabled(bool),
+    SetContextMenuEnabled(bool),
+    SetAutofillEnabled(bool),
+    SetPasswordSave(bool),
+    SetTrackingPrevention(u8),
+    SetDownloadFolder(String),
+    SetClearOnExit(bool),
+    SetMemoryBudget(u32),
+    ClearSiteData,
     ImportFirefox,
     ClearHistory,
     RemoveBookmark(String),
@@ -352,6 +366,7 @@ pub struct AppCore {
     web_queue: WebQueue,
     focus_target: Cell<Option<u64>>,
     import_worker: RefCell<Option<ImportWorker>>,
+    clear_worker: RefCell<Option<(Rc<Page>, Instant)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -377,6 +392,14 @@ struct ImportWorker {
 impl AppCore {
     pub fn new(egui_ctx: egui::Context) -> Rc<Self> {
         let data_dir = profile_dir().join("WebView2");
+        let clear_marker = data_dir.join("clear-on-exit.pending");
+        if clear_marker.is_file() {
+            let _ = std::fs::remove_file(&clear_marker);
+            let _ = std::fs::remove_dir_all(data_dir.join("EBWebView"));
+            if std::env::var_os("WATERWOLF_DEBUG_WEB").is_some() {
+                eprintln!("[profile] cleared WebView2 data (clear on exit)");
+            }
+        }
         Rc::new(Self {
             browser: RefCell::new(Browser::new(egui_ctx.clone())),
             scale_factor: Cell::new(1.0),
@@ -390,6 +413,7 @@ impl AppCore {
             web_queue: Arc::new(Mutex::new(Vec::new())),
             focus_target: Cell::new(None),
             import_worker: RefCell::new(None),
+            clear_worker: RefCell::new(None),
         })
     }
 
@@ -574,7 +598,7 @@ impl AppCore {
                     self.apply_page_prefs_to(&page);
                     if std::env::var_os("WATERWOLF_DEBUG_EVAL").is_some() {
                         page.debug_eval(
-                            "try { window.ipc && window.ipc.postMessage('from-ipc'); } catch (e) {} try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage('from-webview'); } catch (e) {} JSON.stringify({find:typeof window.__wwFind,vol:typeof window.__wwSetVolume,volVal:window.__wwVolume,open:window.__wwOpenNewInCurrent,chrome:typeof window.chrome,webview:(window.chrome&&window.chrome.webview)?typeof window.chrome.webview.postMessage:'no',ipc:typeof window.ipc,probe:window.__probe_ran||'none',title:document.title})",
+                            "try { window.ipc && window.ipc.postMessage('from-ipc'); } catch (e) {} try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage('from-webview'); } catch (e) {} JSON.stringify({find:typeof window.__wwFind,vol:typeof window.__wwSetVolume,volVal:window.__wwVolume,open:window.__wwOpenNewInCurrent,chrome:typeof window.chrome,webview:(window.chrome&&window.chrome.webview)?typeof window.chrome.webview.postMessage:'no',ipc:typeof window.ipc,probe:window.__probe_ran||'none',title:document.title,dpr:window.devicePixelRatio})",
                         );
                     }
                 }
@@ -671,6 +695,11 @@ impl AppCore {
                     crate::app::perform_action(self, action);
                 }
             },
+            WebEvent::SiteDataCleared => {
+                self.browser.borrow_mut().settings_status =
+                    "Данные сайтов (cookies, localStorage, кэш) очищены".to_owned();
+                self.request_repaint();
+            },
             WebEvent::FindResult(tab_id, counter) => {
                 let mut browser = self.browser.borrow_mut();
                 if browser
@@ -747,11 +776,12 @@ impl AppCore {
         let Some(window) = self.window() else {
             return;
         };
-        let (volume, open_new) = {
+        let (volume, open_new, javascript_enabled) = {
             let browser = self.browser.borrow();
             (
                 browser.settings.volume,
                 browser.settings.open_new_in_current,
+                browser.settings.javascript_enabled,
             )
         };
         let page = {
@@ -765,6 +795,7 @@ impl AppCore {
                 self.egui_ctx.clone(),
                 volume,
                 open_new,
+                javascript_enabled,
             )
         };
         let page = match page {
@@ -962,6 +993,14 @@ impl AppCore {
 
     pub fn maintenance(self: &Rc<Self>) {
         self.finish_firefox_import();
+        let drop_clear = self
+            .clear_worker
+            .borrow()
+            .as_ref()
+            .is_some_and(|(_, started)| started.elapsed().as_secs() >= 8);
+        if drop_clear {
+            self.clear_worker.borrow_mut().take();
+        }
         let now = Instant::now();
         let suspend: Vec<Rc<Page>> = {
             let browser = self.browser.borrow();
@@ -1359,7 +1398,7 @@ impl AppCore {
         let budget_mb: u64 = std::env::var("WATERWOLF_MEMORY_BUDGET_MB")
             .ok()
             .and_then(|value| value.parse().ok())
-            .unwrap_or(DEFAULT_MEMORY_BUDGET_MB);
+            .unwrap_or_else(|| self.browser.borrow().settings.memory_budget_mb as u64);
         if budget_mb == 0 {
             return false;
         }
@@ -1440,9 +1479,15 @@ impl AppCore {
             Some(tab) => tab.id,
             None => return,
         };
-        let (volume, open_new) = {
+        let (volume, open_new, javascript_enabled, settings_snapshot, default_zoom) = {
             let browser = self.browser.borrow();
-            (browser.settings.volume, browser.settings.open_new_in_current)
+            (
+                browser.settings.volume,
+                browser.settings.open_new_in_current,
+                browser.settings.javascript_enabled,
+                browser.settings.clone(),
+                browser.settings.default_zoom,
+            )
         };
         crate::app::trace_timing("webview create start");
         let page_result = {
@@ -1456,6 +1501,7 @@ impl AppCore {
                 self.egui_ctx.clone(),
                 volume,
                 open_new,
+                javascript_enabled,
             )
         };
         match page_result {
@@ -1495,10 +1541,16 @@ impl AppCore {
                     }
                     saved
                 };
-                if (saved_zoom - 1.0).abs() > f32::EPSILON {
-                    page.set_zoom(saved_zoom);
+                page.apply_settings(&settings_snapshot);
+                let target_zoom = if (saved_zoom - 1.0).abs() < 0.001 {
+                    default_zoom
+                } else {
+                    saved_zoom
+                };
+                if (target_zoom - 1.0).abs() > f32::EPSILON {
+                    page.set_zoom(target_zoom);
                     if let Some(tab) = self.browser.borrow_mut().tabs.get_mut(index) {
-                        tab.zoom = saved_zoom;
+                        tab.zoom = target_zoom;
                     }
                 }
                 self.sync_tabs();
@@ -1613,6 +1665,8 @@ impl AppCore {
             browser.find_sent_query.clear();
             if url.host_str() == Some("settings") {
                 browser.settings_home_input = browser.settings.homepage.clone();
+                browser.settings_download_input = browser.settings.download_folder.clone();
+                browser.settings_status.clear();
                 let template = browser.settings.search_template.clone();
                 browser.settings_search_input =
                     if crate::settings::SEARCH_ENGINES
@@ -1967,7 +2021,7 @@ impl AppCore {
         };
         let new_zoom = match factor {
             Some(factor) => (page.zoom.get() as f32 * factor).clamp(ZOOM_MIN, ZOOM_MAX),
-            None => 1.0,
+            None => self.browser.borrow().settings.default_zoom.clamp(ZOOM_MIN, ZOOM_MAX),
         };
         page.set_zoom(new_zoom);
         {
@@ -1980,10 +2034,15 @@ impl AppCore {
     }
 
     fn apply_page_prefs_to(&self, page: &Page) {
-        let (volume, open_new) = {
+        let (volume, open_new, settings) = {
             let browser = self.browser.borrow();
-            (browser.settings.volume, browser.settings.open_new_in_current)
+            (
+                browser.settings.volume,
+                browser.settings.open_new_in_current,
+                browser.settings.clone(),
+            )
         };
+        page.apply_settings(&settings);
         let script = format!(
             "window.__wwOpenNewInCurrent = {open_new}; \
              if (window.__wwSetVolume) window.__wwSetVolume({volume:.3});"
@@ -1992,11 +2051,12 @@ impl AppCore {
     }
 
     fn apply_page_prefs_all(&self) {
-        let (volume, open_new, pages) = {
+        let (volume, open_new, settings, pages) = {
             let browser = self.browser.borrow();
             (
                 browser.settings.volume,
                 browser.settings.open_new_in_current,
+                browser.settings.clone(),
                 browser
                     .tabs
                     .iter()
@@ -2009,7 +2069,51 @@ impl AppCore {
              if (window.__wwSetVolume) window.__wwSetVolume({volume:.3});"
         );
         for page in pages {
+            page.apply_settings(&settings);
             page.eval(&script);
+        }
+    }
+
+    pub fn clear_site_data(self: &Rc<Self>) {
+        if let Some(page) = self.active_page() {
+            page.clear_site_data(self.web_queue.clone(), self.egui_ctx.clone());
+            self.browser.borrow_mut().settings_status = "Очистка данных сайтов…".to_owned();
+            self.request_repaint();
+            return;
+        }
+        if self.clear_worker.borrow().is_some() {
+            return;
+        }
+        let Some(window) = self.window() else {
+            return;
+        };
+        let (volume, open_new, javascript_enabled) = {
+            let browser = self.browser.borrow();
+            (
+                browser.settings.volume,
+                browser.settings.open_new_in_current,
+                browser.settings.javascript_enabled,
+            )
+        };
+        let page = {
+            let mut context = self.web_context.borrow_mut();
+            Page::new(
+                window.as_ref(),
+                &mut context,
+                "about:blank",
+                u64::MAX,
+                self.web_queue.clone(),
+                self.egui_ctx.clone(),
+                volume,
+                open_new,
+                javascript_enabled,
+            )
+        };
+        if let Ok(page) = page {
+            page.clear_site_data(self.web_queue.clone(), self.egui_ctx.clone());
+            *self.clear_worker.borrow_mut() = Some((page, Instant::now()));
+            self.browser.borrow_mut().settings_status = "Очистка данных сайтов…".to_owned();
+            self.request_repaint();
         }
     }
 
@@ -2206,6 +2310,84 @@ impl AppCore {
                     .set_restore_session(enabled);
                 self.request_repaint();
             },
+            Action::SetDefaultZoom(zoom) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_default_zoom(zoom);
+                let zoom = browser.settings.default_zoom;
+                drop(browser);
+                if let Some(page) = self.active_page() {
+                    page.set_zoom(zoom);
+                    if let Some(tab) = self.browser.borrow_mut().active_tab_mut() {
+                        tab.zoom = zoom;
+                    }
+                }
+                self.request_repaint();
+            },
+            Action::SetJavascriptEnabled(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_javascript_enabled(enabled);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetContextMenuEnabled(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_context_menu_enabled(enabled);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetAutofillEnabled(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_autofill_enabled(enabled);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetPasswordSave(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_password_save(enabled);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetTrackingPrevention(level) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_tracking_prevention(level);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetDownloadFolder(folder) => {
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.settings.set_download_folder(&folder);
+                    browser.settings_download_input =
+                        browser.settings.download_folder.clone();
+                }
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetClearOnExit(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_clear_on_exit(enabled);
+                self.request_repaint();
+            },
+            Action::SetMemoryBudget(mb) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_memory_budget(mb);
+                self.request_repaint();
+            },
+            Action::ClearSiteData => self.clear_site_data(),
             Action::ClearHistory => {
                 self.browser.borrow_mut().store.clear_history();
                 self.request_repaint();
@@ -2279,54 +2461,72 @@ impl AppCore {
         }
     }
 
+    pub fn memory_usage_bytes() -> u64 {
+        Self::process_working_set_bytes()
+    }
+
     fn process_working_set_bytes() -> u64 {
         #[cfg(target_os = "windows")]
         {
-            #[repr(C)]
-            struct ProcessMemoryCounters {
-                cb: u32,
-                page_fault_count: u32,
-                peak_working_set_size: usize,
-                working_set_size: usize,
-                quota_peak_paged_pool_usage: usize,
-                quota_paged_pool_usage: usize,
-                quota_peak_non_paged_pool_usage: usize,
-                quota_non_paged_pool_usage: usize,
-                pagefile_usage: usize,
-                peak_pagefile_usage: usize,
-            }
-            #[link(name = "kernel32")]
-            unsafe extern "system" {
-                fn GetCurrentProcess() -> *mut std::ffi::c_void;
-                fn K32GetProcessMemoryInfo(
-                    process: *mut std::ffi::c_void,
-                    counters: *mut ProcessMemoryCounters,
-                    size: u32,
-                ) -> i32;
-            }
-            let mut counters = ProcessMemoryCounters {
-                cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
-                page_fault_count: 0,
-                peak_working_set_size: 0,
-                working_set_size: 0,
-                quota_peak_paged_pool_usage: 0,
-                quota_paged_pool_usage: 0,
-                quota_peak_non_paged_pool_usage: 0,
-                quota_non_paged_pool_usage: 0,
-                pagefile_usage: 0,
-                peak_pagefile_usage: 0,
+            use windows::Win32::Foundation::CloseHandle;
+            use windows::Win32::System::Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                TH32CS_SNAPPROCESS,
             };
-            let ok = unsafe {
-                K32GetProcessMemoryInfo(
-                    GetCurrentProcess(),
-                    &mut counters,
-                    std::mem::size_of::<ProcessMemoryCounters>() as u32,
-                )
+            use windows::Win32::System::ProcessStatus::{
+                GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
             };
-            if ok != 0 {
-                counters.working_set_size as u64
-            } else {
-                0
+            use windows::Win32::System::Threading::{
+                OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+            };
+            unsafe {
+                let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+                    return 0;
+                };
+                let mut entries: Vec<(u32, u32)> = Vec::new();
+                let mut entry = PROCESSENTRY32W {
+                    dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                    ..Default::default()
+                };
+                if Process32FirstW(snapshot, &mut entry).is_ok() {
+                    loop {
+                        entries.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                        if Process32NextW(snapshot, &mut entry).is_err() {
+                            break;
+                        }
+                    }
+                }
+                let _ = CloseHandle(snapshot);
+                let mut tree: Vec<u32> = vec![std::process::id()];
+                let mut index = 0;
+                while index < tree.len() {
+                    let parent = tree[index];
+                    index += 1;
+                    for (pid, ppid) in &entries {
+                        if *ppid == parent && !tree.contains(pid) {
+                            tree.push(*pid);
+                        }
+                    }
+                }
+                let mut total = 0u64;
+                for pid in tree {
+                    let Ok(handle) = OpenProcess(
+                        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
+                        false,
+                        pid,
+                    ) else {
+                        continue;
+                    };
+                    let mut counters = PROCESS_MEMORY_COUNTERS {
+                        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+                        ..Default::default()
+                    };
+                    if GetProcessMemoryInfo(handle, &mut counters, counters.cb).is_ok() {
+                        total += counters.WorkingSetSize as u64;
+                    }
+                    let _ = CloseHandle(handle);
+                }
+                total
             }
         }
         #[cfg(not(target_os = "windows"))]
@@ -2334,6 +2534,7 @@ impl AppCore {
             0
         }
     }
+
 }
 
 pub fn page_view_id(tab_id: u64) -> egui::Id {
