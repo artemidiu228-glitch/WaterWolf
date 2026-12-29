@@ -26,6 +26,7 @@ pub struct ImportMarker {
     pub cookies_imported: usize,
     pub cookies_partitioned: usize,
     pub cookies_expired: usize,
+    pub cookies_fingerprint: usize,
     pub cookies_failed: usize,
     pub localstorage_origins: usize,
     pub localstorage_keys: usize,
@@ -38,6 +39,7 @@ pub struct CookieStats {
     pub imported: usize,
     pub skipped_partitioned: usize,
     pub skipped_expired: usize,
+    pub skipped_fingerprint: usize,
     pub skipped_invalid: usize,
     pub failed: usize,
 }
@@ -290,6 +292,13 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn fingerprint_bound_cookie(name: &str) -> bool {
+    name.eq_ignore_ascii_case("_waftokenid")
+        || name.eq_ignore_ascii_case("cf_clearance")
+        || name.eq_ignore_ascii_case("__cf_bm")
+        || name.eq_ignore_ascii_case("datadome")
+}
+
 fn same_site_kind(value: i64) -> COREWEBVIEW2_COOKIE_SAME_SITE_KIND {
     match value {
         0 => COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE,
@@ -340,6 +349,10 @@ pub fn import_cookies(manager: &ICoreWebView2CookieManager, profile: &Path) -> C
             }
             if expiry > 0 && expiry <= now {
                 stats.skipped_expired += 1;
+                continue;
+            }
+            if fingerprint_bound_cookie(&name) {
+                stats.skipped_fingerprint += 1;
                 continue;
             }
             if name.is_empty()

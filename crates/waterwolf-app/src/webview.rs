@@ -33,6 +33,8 @@ use crate::engine::Action;
 
 pub type WebQueue = Arc<Mutex<Vec<WebEvent>>>;
 
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
+
 #[derive(Clone, Debug)]
 pub enum WebEvent {
     Title(u64, String),
@@ -234,20 +236,22 @@ impl Page {
         tab_id: u64,
         queue: WebQueue,
         ctx: egui::Context,
-        volume: f32,
-        open_new_in_current: bool,
-        javascript_enabled: bool,
+        settings: &crate::settings::Settings,
     ) -> std::result::Result<Rc<Self>, String> {
-        let script = crate::compat::document_start_script(volume, open_new_in_current);
+        let script = crate::compat::document_start_script(
+            settings.volume,
+            settings.open_new_in_current,
+        );
         let q_title = queue.clone();
         let ctx_title = ctx.clone();
         let q_new = queue.clone();
         let ctx_new = ctx.clone();
         let mut builder = WebViewBuilder::new_with_web_context(web_context)
-            .with_url(url)
+            .with_url("about:blank")
             .with_visible(false)
             .with_focused(false)
             .with_autoplay(true)
+            .with_user_agent(BROWSER_USER_AGENT)
             .with_background_color((0x12, 0x15, 0x1d, 255))
             .with_browser_accelerator_keys(false)
             .with_back_forward_navigation_gestures(true)
@@ -259,7 +263,7 @@ impl Page {
                 push(&q_new, WebEvent::NewWindow(tab_id, uri), &ctx_new);
                 wry::NewWindowResponse::Deny
             });
-        if !javascript_enabled {
+        if !settings.javascript_enabled {
             builder = builder.with_javascript_disabled();
         }
         let webview = builder
@@ -283,7 +287,44 @@ impl Page {
         });
 
         attach_events(&page, queue, ctx);
+        page.apply_settings(settings);
+        page.apply_user_agent_override();
+        if url != "about:blank" {
+            page.load(url);
+        }
         Ok(page)
+    }
+
+    fn apply_user_agent_override(&self) {
+        let params = serde_json::json!({
+            "userAgent": BROWSER_USER_AGENT,
+            "userAgentMetadata": {
+                "brands": [
+                    {"brand": "Microsoft Edge", "version": "159"},
+                    {"brand": "Not/A)Brand", "version": "8"},
+                    {"brand": "Chromium", "version": "159"}
+                ],
+                "fullVersionList": [
+                    {"brand": "Microsoft Edge", "version": "159.0.4402.78"},
+                    {"brand": "Not/A)Brand", "version": "8.0.0.0"},
+                    {"brand": "Chromium", "version": "159.0.4402.78"}
+                ],
+                "fullVersion": "159.0.4402.78",
+                "platform": "Windows",
+                "platformVersion": "10.0.0",
+                "architecture": "x86",
+                "model": "",
+                "mobile": false,
+                "bitness": "64",
+                "wow64": false
+            }
+        })
+        .to_string();
+        self.cdp("Emulation.setUserAgentOverride", &params, |result, json| {
+            if let Err(err) = result {
+                eprintln!("[ua] override failed: {err} {json}");
+            }
+        });
     }
 
     pub fn eval(&self, script: &str) {

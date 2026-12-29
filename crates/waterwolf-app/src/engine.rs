@@ -541,6 +541,9 @@ impl AppCore {
                 self.request_repaint();
             },
             WebEvent::LoadStarted(tab_id, url_text) => {
+                if url_text == "about:blank" {
+                    return;
+                }
                 let parsed = Url::parse(&url_text).ok();
                 {
                     let mut browser = self.browser.borrow_mut();
@@ -562,6 +565,9 @@ impl AppCore {
                 self.request_repaint();
             },
             WebEvent::LoadFinished(tab_id, url_text, success) => {
+                if url_text == "about:blank" {
+                    return;
+                }
                 if tab_id == u64::MAX {
                     self.import_origin_loaded();
                     self.request_repaint();
@@ -598,7 +604,7 @@ impl AppCore {
                     self.apply_page_prefs_to(&page);
                     if std::env::var_os("WATERWOLF_DEBUG_EVAL").is_some() {
                         page.debug_eval(
-                            "try { window.ipc && window.ipc.postMessage('from-ipc'); } catch (e) {} try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage('from-webview'); } catch (e) {} JSON.stringify({find:typeof window.__wwFind,vol:typeof window.__wwSetVolume,volVal:window.__wwVolume,open:window.__wwOpenNewInCurrent,chrome:typeof window.chrome,webview:(window.chrome&&window.chrome.webview)?typeof window.chrome.webview.postMessage:'no',ipc:typeof window.ipc,probe:window.__probe_ran||'none',title:document.title,dpr:window.devicePixelRatio})",
+                            "try { window.ipc && window.ipc.postMessage('from-ipc'); } catch (e) {} try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage('from-webview'); } catch (e) {} JSON.stringify({find:typeof window.__wwFind,vol:typeof window.__wwSetVolume,volVal:window.__wwVolume,open:window.__wwOpenNewInCurrent,chrome:typeof window.chrome,webview:(window.chrome&&window.chrome.webview)?typeof window.chrome.webview.postMessage:'no',ipc:typeof window.ipc,probe:window.__probe_ran||'none',title:document.title,dpr:window.devicePixelRatio,body:(document.body?document.body.innerText.slice(0,200):'')})",
                         );
                     }
                 }
@@ -776,14 +782,7 @@ impl AppCore {
         let Some(window) = self.window() else {
             return;
         };
-        let (volume, open_new, javascript_enabled) = {
-            let browser = self.browser.borrow();
-            (
-                browser.settings.volume,
-                browser.settings.open_new_in_current,
-                browser.settings.javascript_enabled,
-            )
-        };
+        let settings_snapshot = self.browser.borrow().settings.clone();
         let page = {
             let mut context = self.web_context.borrow_mut();
             Page::new(
@@ -793,9 +792,7 @@ impl AppCore {
                 u64::MAX,
                 self.web_queue.clone(),
                 self.egui_ctx.clone(),
-                volume,
-                open_new,
-                javascript_enabled,
+                &settings_snapshot,
             )
         };
         let page = match page {
@@ -816,13 +813,15 @@ impl AppCore {
             marker.cookies_imported = stats.imported;
             marker.cookies_partitioned = stats.skipped_partitioned;
             marker.cookies_expired = stats.skipped_expired;
+            marker.cookies_fingerprint = stats.skipped_fingerprint;
             marker.cookies_failed = stats.failed + stats.skipped_invalid;
             eprintln!(
-                "[import] cookies total={} imported={} partitioned={} expired={} failed={}",
+                "[import] cookies total={} imported={} partitioned={} expired={} fingerprint={} failed={}",
                 stats.total,
                 stats.imported,
                 stats.skipped_partitioned,
                 stats.skipped_expired,
+                stats.skipped_fingerprint,
                 stats.failed + stats.skipped_invalid
             );
         } else {
@@ -1479,12 +1478,9 @@ impl AppCore {
             Some(tab) => tab.id,
             None => return,
         };
-        let (volume, open_new, javascript_enabled, settings_snapshot, default_zoom) = {
+        let (settings_snapshot, default_zoom) = {
             let browser = self.browser.borrow();
             (
-                browser.settings.volume,
-                browser.settings.open_new_in_current,
-                browser.settings.javascript_enabled,
                 browser.settings.clone(),
                 browser.settings.default_zoom,
             )
@@ -1499,9 +1495,7 @@ impl AppCore {
                 tab_id,
                 self.web_queue.clone(),
                 self.egui_ctx.clone(),
-                volume,
-                open_new,
-                javascript_enabled,
+                &settings_snapshot,
             )
         };
         match page_result {
@@ -2087,14 +2081,7 @@ impl AppCore {
         let Some(window) = self.window() else {
             return;
         };
-        let (volume, open_new, javascript_enabled) = {
-            let browser = self.browser.borrow();
-            (
-                browser.settings.volume,
-                browser.settings.open_new_in_current,
-                browser.settings.javascript_enabled,
-            )
-        };
+        let settings_snapshot = self.browser.borrow().settings.clone();
         let page = {
             let mut context = self.web_context.borrow_mut();
             Page::new(
@@ -2104,9 +2091,7 @@ impl AppCore {
                 u64::MAX,
                 self.web_queue.clone(),
                 self.egui_ctx.clone(),
-                volume,
-                open_new,
-                javascript_enabled,
+                &settings_snapshot,
             )
         };
         if let Ok(page) = page {

@@ -490,9 +490,14 @@ const FPS_LOG_SCRIPT: &str = r#"(function () {
         if (!v.paused && v.readyState >= 2) playing++;
         if (v.muted) muted++;
       }
+      var vinfo = '';
+      if (videos.length) {
+        vinfo = ' v0vol=' + Number(videos[0].volume).toFixed(2) +
+          ' v0muted=' + videos[0].muted + ' v0paused=' + videos[0].paused;
+      }
       console.log('ww-fps fps=' + Math.round(frames * 1000 / dt) +
         ' videos=' + videos.length + ' playing=' + playing +
-        ' muted=' + muted + ' host=' + location.host);
+        ' muted=' + muted + vinfo + ' host=' + location.host);
       frames = 0;
       last = t;
     }
