@@ -341,8 +341,8 @@ fn draw_tab_strip(
             color,
         );
 
-        // Loading dot for background tabs.
-        if loading && !active {
+        // Loading dot for background tabs (hidden while the close button is shown).
+        if loading && !show_close {
             painter.circle_filled(
                 pos2(tab_rect.right() - 10.0, tab_rect.center().y),
                 2.5,
@@ -2155,9 +2155,13 @@ fn draw_findbar(
         .fixed_pos(anchor)
         .show(ctx, |ui| {
             popup_frame().show(ui, |ui| {
-                ui.horizontal(|ui| {
+                let row_h = 26.0;
+                let row_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    vec2(row_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let row_h = 26.0;
                     ui.add_space(2.0);
                     let edit = egui::TextEdit::singleline(&mut browser.find_query)
                         .id(find_input_id())
@@ -2211,7 +2215,8 @@ fn draw_findbar(
                     if findbar_button(ui, "×", "Закрыть (Esc)") {
                         actions.push(Action::FindClose);
                     }
-                });
+                    },
+                );
             });
         });
     if let Some(dir) = submitted {

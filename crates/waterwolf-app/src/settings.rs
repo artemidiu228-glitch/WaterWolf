@@ -11,7 +11,7 @@ pub struct SearchEngine {
     pub template: &'static str,
 }
 
-pub const SEARCH_ENGINES: [SearchEngine; 4] = [
+pub const SEARCH_ENGINES: [SearchEngine; 3] = [
     SearchEngine {
         name: "DuckDuckGo",
         template: "https://duckduckgo.com/?q=%s",
@@ -19,10 +19,6 @@ pub const SEARCH_ENGINES: [SearchEngine; 4] = [
     SearchEngine {
         name: "Google",
         template: "https://www.google.com/search?q=%s",
-    },
-    SearchEngine {
-        name: "Яндекс",
-        template: "https://yandex.ru/search/?text=%s",
     },
     SearchEngine {
         name: "Bing",
@@ -69,10 +65,15 @@ fn settings_path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read_to_string(settings_path())
+        let mut settings: Self = std::fs::read_to_string(settings_path())
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if settings.search_template.contains("yandex.") {
+            settings.search_template = default_template();
+            settings.search_name = default_name();
+        }
+        settings
     }
 
     pub fn save(&self) {
