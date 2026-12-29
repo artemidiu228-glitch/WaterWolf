@@ -1,0 +1,1368 @@
+//! Firefox-like egui chrome for Waterwolf: tab strip, navigation toolbar,
+//! omnibox, start page, menu and about dialog.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use egui::text::{CCursor, CCursorRange};
+use egui::text_edit::TextEditState;
+use egui::{
+    Align2, Color32, CornerRadius, Id, Margin, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
+    pos2, vec2,
+};
+use egui_glow::CallbackFn;
+use euclid::default::{Point2D, Rect as EuclidRect, Size2D};
+
+use crate::engine::{Action, AppCore, BlitCallback, Browser, Favicon, Tab};
+use crate::theme;
+
+const OMNIBOX_ID: &str = "waterwolf-omnibox";
+const START_SEARCH_ID: &str = "waterwolf-start-search";
+
+fn omnibox_id() -> Id {
+    Id::unique(OMNIBOX_ID)
+}
+
+fn start_search_id() -> Id {
+    Id::unique(START_SEARCH_ID)
+}
+
+fn uv_full() -> Rect {
+    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+}
+
+fn ellipsized(
+    painter: &Painter,
+    text: &str,
+    font_id: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// Main UI entry point. Must be called inside `EguiGlow::run`.
+pub fn draw(
+    ui: &mut Ui,
+    core: &Rc<AppCore>,
+    actions: &mut Vec<Action>,
+    blit: Option<BlitCallback>,
+) {
+    let ctx = ui.ctx().clone();
+    let mut browser = core.browser.borrow_mut();
+
+    ensure_textures(&ctx, &mut browser);
+    let browser_ref = &mut *browser;
+    for tab in browser_ref.tabs.iter_mut() {
+        refresh_favicon(&ctx, tab, &mut browser_ref.start_icons);
+    }
+
+    if browser.surrender_focus {
+        browser.surrender_focus = false;
+        ctx.memory_mut(|memory| {
+            memory.surrender_focus(omnibox_id());
+            memory.surrender_focus(start_search_id());
+        });
+    }
+
+    let window_rect = ui.max_rect();
+    let width = window_rect.width();
+    let top = window_rect.top();
+
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            Id::unique("waterwolf-maximized"),
+            core.window.is_maximized(),
+        );
+    });
+    draw_tab_strip(ui, &ctx, &mut browser, actions, width, top);
+    draw_toolbar(ui, &ctx, &mut browser, actions, width, top + theme::TABBAR_H);
+
+    let content_rect = Rect::from_min_max(
+        pos2(window_rect.left(), top + theme::CHROME_H),
+        window_rect.max,
+    );
+    let ppp = ctx.pixels_per_point();
+    browser.content_rect = content_rect;
+    browser.content_size_px = (
+        (content_rect.width() * ppp).round().max(1.0) as u32,
+        (content_rect.height() * ppp).round().max(1.0) as u32,
+    );
+
+    let is_start_page = browser.active_tab().is_some_and(|tab| tab.is_start_page());
+
+    if is_start_page {
+        draw_start_page(ui, &ctx, &mut browser, actions, content_rect);
+    } else {
+        if let Some(blit) = blit {
+            let callback = Arc::new(CallbackFn::new(move |info, painter| {
+                let clip = info.viewport_in_pixels();
+                let rect_in_parent = EuclidRect::new(
+                    Point2D::new(clip.left_px, clip.from_bottom_px),
+                    Size2D::new(clip.width_px, clip.height_px),
+                );
+                blit(painter.gl(), rect_in_parent);
+            }));
+            ui.painter().add(egui::PaintCallback {
+                rect: content_rect,
+                callback,
+            });
+        }
+        draw_page_overlays(ui, &ctx, &browser, content_rect);
+    }
+
+    draw_menu(&ctx, &mut browser, actions, width, top);
+    draw_tab_menu(&ctx, &mut browser, actions, width, window_rect.height());
+    draw_about(&ctx, &browser, actions);
+
+    let needs_animation = browser
+        .active_tab()
+        .is_some_and(|tab| tab.is_loading() || tab.animating);
+    if needs_animation {
+        ctx.request_repaint();
+    }
+}
+
+fn ensure_textures(ctx: &egui::Context, browser: &mut Browser) {
+    if browser.textures.is_some() {
+        return;
+    }
+    let logo_large = ctx.load_texture(
+        "waterwolf-logo-large",
+        crate::assets::logo_large(),
+        egui::TextureOptions::LINEAR,
+    );
+    let logo_small = ctx.load_texture(
+        "waterwolf-logo-small",
+        crate::assets::logo_small(),
+        egui::TextureOptions::LINEAR,
+    );
+    browser.textures = Some(crate::engine::ChromeTextures {
+        logo_large,
+        logo_small,
+    });
+}
+
+fn refresh_favicon(
+    ctx: &egui::Context,
+    tab: &mut Tab,
+    start_icons: &mut crate::favicons::StartIcons,
+) {
+    if !tab.favicon_dirty {
+        return;
+    }
+    tab.favicon_dirty = false;
+    let image = match tab.webview.as_ref().and_then(|webview| {
+        let favicon = webview.favicon()?;
+        let color_image = crate::engine::image_to_color_image(&favicon);
+        Some((color_image, [favicon.width, favicon.height], favicon))
+    }) {
+        Some(result) => result,
+        None => {
+            tab.favicon = None;
+            return;
+        },
+    };
+    let (color_image, size, source) = image;
+    if let Some(url) = &tab.url {
+        start_icons.remember(url.as_str(), &source);
+    }
+    let texture = ctx.load_texture(
+        format!("favicon-{}", tab.id),
+        color_image,
+        egui::TextureOptions::LINEAR,
+    );
+    tab.favicon = Some(Favicon { texture, size });
+}
+
+// ── Tab strip ─────────────────────────────────────────────────────────────
+
+fn draw_tab_strip(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    browser: &mut Browser,
+    actions: &mut Vec<Action>,
+    width: f32,
+    top: f32,
+) {
+    let painter = ui.painter().clone();
+    let strip = Rect::from_min_size(pos2(0.0, top), vec2(width, theme::TABBAR_H));
+    painter.rect_filled(strip, 0.0, theme::BG_CHROME);
+
+    let controls_w = WIN_BTN_W * 3.0;
+    let count = browser.tabs.len().max(1) as f32;
+    let plus_w = 34.0;
+    let left_pad = 8.0;
+    let tabs_right_limit = width - controls_w - 4.0;
+    let avail = (tabs_right_limit - left_pad - plus_w - 4.0).max(120.0);
+    let tab_w = ((avail / count) - 2.0).clamp(96.0, 224.0);
+    let tab_h = 34.0;
+    let tab_bottom = strip.bottom();
+    let radius = CornerRadius {
+        nw: 9,
+        ne: 9,
+        sw: 0,
+        se: 0,
+    };
+    let pointer = ctx.pointer_latest_pos();
+    let mut x = left_pad;
+    let mut last_right = left_pad;
+
+    for index in 0..browser.tabs.len() {
+        let tab_rect = Rect::from_min_size(pos2(x, tab_bottom - tab_h), vec2(tab_w, tab_h));
+        if tab_rect.right() > tabs_right_limit - plus_w - 2.0 {
+            break;
+        }
+        last_right = tab_rect.right();
+
+        let tab_id = browser.tabs[index].id;
+        let active = index == browser.active;
+        let unloaded = browser.tabs[index].is_unloaded();
+        let title = browser.tabs[index].display_title();
+        let favicon_tex = browser.tabs[index]
+            .favicon
+            .as_ref()
+            .map(|favicon| favicon.texture.id());
+        let loading = browser.tabs[index].is_loading();
+
+        let resp = ui
+            .interact(
+                tab_rect,
+                Id::unique(("waterwolf-tab", tab_id)),
+                Sense::click_and_drag(),
+            )
+            .on_hover_text(if unloaded {
+                format!("{title} · выгружена из памяти, откроется при выборе")
+            } else {
+                title.clone()
+            });
+
+        if active {
+            painter.rect_filled(tab_rect, radius, theme::BG_TOOLBAR);
+        } else if resp.hovered() {
+            painter.rect_filled(tab_rect, radius, theme::overlay(16));
+        }
+        if browser.dragging_tab == Some(tab_id) {
+            painter.rect_filled(tab_rect, radius, theme::overlay(28));
+        }
+
+        let close_rect = Rect::from_center_size(
+            pos2(tab_rect.right() - 18.0, tab_rect.center().y),
+            vec2(22.0, 22.0),
+        );
+        let show_close = active || resp.hovered();
+        let close_hovered = show_close && pointer.is_some_and(|p| close_rect.contains(p));
+
+        // Favicon (or a globe placeholder for pages without one).
+        let fav_center = pos2(tab_rect.left() + 16.0, tab_rect.center().y);
+        let fav_rect = Rect::from_center_size(fav_center, vec2(16.0, 16.0));
+        match favicon_tex {
+            Some(texture_id) => {
+                painter.image(texture_id, fav_rect, uv_full(), Color32::WHITE);
+            },
+            None => {
+                draw_icon_globe(
+                    &painter,
+                    fav_center,
+                    if active {
+                        theme::TEXT_MUTED
+                    } else {
+                        theme::TEXT_FAINT
+                    },
+                );
+            },
+        }
+
+        // Title
+        let title_left = tab_rect.left() + 30.0;
+        let title_right = if show_close {
+            close_rect.left() - 2.0
+        } else {
+            tab_rect.right() - 8.0
+        };
+        let color = if active {
+            theme::TEXT
+        } else if unloaded {
+            theme::TEXT_FAINT
+        } else {
+            theme::TEXT_MUTED
+        };
+        let galley = ellipsized(
+            &painter,
+            &title,
+            theme::font(12.5),
+            color,
+            (title_right - title_left).max(10.0),
+        );
+        painter.galley(
+            pos2(title_left, tab_rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+
+        // Loading dot for background tabs.
+        if loading && !active {
+            painter.circle_filled(
+                pos2(tab_rect.right() - 10.0, tab_rect.center().y),
+                2.5,
+                theme::ACCENT,
+            );
+        }
+
+        // Close button
+        if show_close {
+            if close_hovered {
+                painter.rect_filled(close_rect, CornerRadius::same(6), theme::overlay(30));
+            }
+            let c = close_rect.center();
+            let s = 4.2;
+            let stroke = Stroke::new(
+                1.6,
+                if close_hovered {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_MUTED
+                },
+            );
+            painter.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], stroke);
+            painter.line_segment([pos2(c.x - s, c.y + s), pos2(c.x + s, c.y - s)], stroke);
+        }
+
+        if resp.drag_started() {
+            browser.dragging_tab = Some(tab_id);
+        }
+        if browser.dragging_tab == Some(tab_id) {
+            if resp.dragged() {
+                if let Some(pointer) = pointer {
+                    let slot = (((pointer.x - left_pad) / (tab_w + 2.0)).floor() as isize)
+                        .clamp(0, browser.tabs.len().saturating_sub(1) as isize)
+                        as usize;
+                    if slot != index {
+                        actions.push(Action::MoveTab(tab_id, slot));
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                browser.dragging_tab = None;
+            }
+        }
+        if resp.clicked() {
+            if close_hovered {
+                actions.push(Action::CloseTab(tab_id));
+            } else {
+                actions.push(Action::ActivateTab(tab_id));
+            }
+        } else if resp.clicked_by(egui::PointerButton::Middle) {
+            actions.push(Action::CloseTab(tab_id));
+        } else if resp.secondary_clicked() {
+            if let Some(pointer) = pointer {
+                browser.tab_menu = Some(crate::engine::TabMenuState {
+                    tab_id,
+                    pos: pointer,
+                });
+                browser.menu_open = false;
+            }
+        }
+
+        x = tab_rect.right() + 2.0;
+    }
+
+    // "+" new tab button
+    let plus_rect = Rect::from_min_size(
+        pos2(
+            (last_right + 4.0).min(tabs_right_limit - plus_w - 4.0),
+            tab_bottom - tab_h + 3.0,
+        ),
+        vec2(28.0, 28.0),
+    );
+    let plus_resp = ui
+        .interact(plus_rect, Id::unique("waterwolf-new-tab"), Sense::click())
+        .on_hover_text("Новая вкладка (Ctrl+T)");
+    if plus_resp.hovered() {
+        painter.rect_filled(plus_rect, CornerRadius::same(7), theme::overlay(20));
+    }
+    let c = plus_rect.center();
+    let stroke = Stroke::new(
+        1.7,
+        if plus_resp.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+    painter.line_segment([pos2(c.x - 6.0, c.y), pos2(c.x + 6.0, c.y)], stroke);
+    painter.line_segment([pos2(c.x, c.y - 6.0), pos2(c.x, c.y + 6.0)], stroke);
+    if plus_resp.clicked() {
+        actions.push(Action::NewTab);
+    }
+
+    // Draggable title bar area between the "+" button and the window controls.
+    let drag_left = (plus_rect.right() + 2.0).max(left_pad);
+    if tabs_right_limit > drag_left + 8.0 {
+        let drag_rect = Rect::from_min_max(
+            pos2(drag_left, strip.top()),
+            pos2(tabs_right_limit, strip.bottom()),
+        );
+        let drag_resp = ui.interact(
+            drag_rect,
+            Id::unique("waterwolf-titlebar-drag"),
+            Sense::click_and_drag(),
+        );
+        if drag_resp.drag_started() {
+            actions.push(Action::DragWindow);
+        }
+        if drag_resp.double_clicked() {
+            actions.push(Action::ToggleMaximize);
+        }
+    }
+
+    // Window controls: minimize / maximize-restore / close.
+    let maximized = ctx
+        .data(|data| data.get_temp::<bool>(Id::unique("waterwolf-maximized")))
+        .unwrap_or(false);
+    let mut bx = width - controls_w;
+    let btn_rect = |bx: f32| Rect::from_min_size(pos2(bx, top), vec2(WIN_BTN_W, theme::TABBAR_H));
+    draw_window_button(
+        ui,
+        &painter,
+        btn_rect(bx),
+        Id::unique("waterwolf-win-min"),
+        WinButton::Minimize,
+        false,
+        &mut *actions,
+        Action::MinimizeWindow,
+    );
+    bx += WIN_BTN_W;
+    draw_window_button(
+        ui,
+        &painter,
+        btn_rect(bx),
+        Id::unique("waterwolf-win-max"),
+        WinButton::MaximizeRestore(maximized),
+        false,
+        &mut *actions,
+        Action::ToggleMaximize,
+    );
+    bx += WIN_BTN_W;
+    draw_window_button(
+        ui,
+        &painter,
+        btn_rect(bx),
+        Id::unique("waterwolf-win-close"),
+        WinButton::Close,
+        true,
+        &mut *actions,
+        Action::CloseWindow,
+    );
+}
+
+const WIN_BTN_W: f32 = 46.0;
+
+enum WinButton {
+    Minimize,
+    MaximizeRestore(bool),
+    Close,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_window_button(
+    ui: &mut Ui,
+    painter: &Painter,
+    rect: Rect,
+    id: Id,
+    kind: WinButton,
+    is_close: bool,
+    actions: &mut Vec<Action>,
+    action: Action,
+) {
+    let resp = ui.interact(rect, id, Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        painter.rect_filled(
+            rect,
+            0.0,
+            if is_close {
+                Color32::from_rgb(0xc4, 0x2b, 0x2b)
+            } else {
+                theme::overlay(24)
+            },
+        );
+    }
+    let color = if hovered {
+        if is_close {
+            Color32::WHITE
+        } else {
+            theme::TEXT
+        }
+    } else {
+        theme::TEXT_MUTED
+    };
+    let c = rect.center();
+    let stroke = Stroke::new(1.2, color);
+    match kind {
+        WinButton::Minimize => {
+            painter.line_segment([pos2(c.x - 5.0, c.y), pos2(c.x + 5.0, c.y)], stroke);
+        },
+        WinButton::MaximizeRestore(false) => {
+            let r = Rect::from_center_size(pos2(c.x, c.y), vec2(9.5, 9.5));
+            painter.rect_stroke(r, 0.0, stroke, StrokeKind::Inside);
+        },
+        WinButton::MaximizeRestore(true) => {
+            let front = Rect::from_min_size(pos2(c.x - 5.5, c.y - 3.0), vec2(8.0, 8.0));
+            painter.rect_stroke(front, 0.0, stroke, StrokeKind::Inside);
+            painter.line(
+                vec![
+                    pos2(c.x - 2.5, c.y - 3.0),
+                    pos2(c.x - 2.5, c.y - 5.0),
+                    pos2(c.x + 4.5, c.y - 5.0),
+                    pos2(c.x + 4.5, c.y + 2.0),
+                    pos2(c.x + 2.5, c.y + 2.0),
+                ],
+                stroke,
+            );
+        },
+        WinButton::Close => {
+            let s = 4.8;
+            painter.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], stroke);
+            painter.line_segment([pos2(c.x - s, c.y + s), pos2(c.x + s, c.y - s)], stroke);
+        },
+    }
+    if resp.clicked() {
+        actions.push(action);
+    }
+}
+
+// ── Toolbar + omnibox ─────────────────────────────────────────────────────
+
+fn draw_toolbar(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    browser: &mut Browser,
+    actions: &mut Vec<Action>,
+    width: f32,
+    top: f32,
+) {
+    let painter = ui.painter().clone();
+    let bar = Rect::from_min_size(pos2(0.0, top), vec2(width, theme::TOOLBAR_H));
+    painter.rect_filled(bar, 0.0, theme::BG_TOOLBAR);
+
+    let active = browser.active_tab();
+    let can_back = active.is_some_and(|tab| tab.can_go_back);
+    let can_forward = active.is_some_and(|tab| tab.can_go_forward);
+    let loading = active.is_some_and(|tab| tab.is_loading());
+    let has_webview = active.is_some_and(|tab| !tab.is_start_page());
+
+    let button_size = 32.0;
+    let cy = bar.center().y;
+    let mut x = 8.0;
+
+    if nav_button(
+        ui,
+        &painter,
+        pos2(x, cy - button_size / 2.0),
+        button_size,
+        "waterwolf-back",
+        can_back,
+        "Назад (Alt+←)",
+        draw_icon_back,
+    ) {
+        actions.push(Action::Back);
+    }
+    x += button_size + 2.0;
+
+    if nav_button(
+        ui,
+        &painter,
+        pos2(x, cy - button_size / 2.0),
+        button_size,
+        "waterwolf-forward",
+        can_forward,
+        "Вперёд (Alt+→)",
+        draw_icon_forward,
+    ) {
+        actions.push(Action::Forward);
+    }
+    x += button_size + 2.0;
+
+    if loading {
+        if nav_button(
+            ui,
+            &painter,
+            pos2(x, cy - button_size / 2.0),
+            button_size,
+            "waterwolf-stop",
+            true,
+            "Остановить (Esc)",
+            draw_icon_stop,
+        ) {
+            actions.push(Action::Stop);
+        }
+    } else if nav_button(
+        ui,
+        &painter,
+        pos2(x, cy - button_size / 2.0),
+        button_size,
+        "waterwolf-reload",
+        has_webview,
+        "Обновить (F5)",
+        draw_icon_reload,
+    ) {
+        actions.push(Action::Reload);
+    }
+    x += button_size + 2.0;
+
+    if nav_button(
+        ui,
+        &painter,
+        pos2(x, cy - button_size / 2.0),
+        button_size,
+        "waterwolf-home",
+        true,
+        "Домашняя страница",
+        draw_icon_home,
+    ) {
+        if has_webview {
+            actions.push(Action::NewTab);
+        }
+    }
+    x += button_size + 6.0;
+
+    // ── Omnibox ──────────────────────────────────────────────────────────
+    let right_side = 42.0;
+    let omni_rect = Rect::from_min_max(pos2(x, cy - 16.0), pos2(width - right_side, cy + 16.0));
+    let focused = browser.address_editing;
+    let hovered = ctx
+        .pointer_latest_pos()
+        .is_some_and(|pointer| omni_rect.contains(pointer));
+    let bg = if focused {
+        theme::BG_OMNIBOX_FOCUS
+    } else {
+        theme::BG_OMNIBOX
+    };
+    let border = if focused {
+        theme::BORDER_FOCUS
+    } else if hovered {
+        Color32::from_rgb(0x3a, 0x46, 0x5e)
+    } else {
+        theme::BORDER_SUBTLE
+    };
+    painter.rect_filled(omni_rect, CornerRadius::same(8), bg);
+    painter.rect_stroke(
+        omni_rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+
+    let icon_center = pos2(omni_rect.left() + 16.0, omni_rect.center().y);
+    let address = browser.address.as_str();
+    let looks_like_url = address.contains("://")
+        || address.starts_with("about:")
+        || address.starts_with("localhost")
+        || address.starts_with("127.0.0.1");
+    if address.is_empty() || (focused && !looks_like_url) {
+        draw_icon_search(
+            &painter,
+            icon_center,
+            if focused {
+                theme::ACCENT
+            } else {
+                theme::TEXT_MUTED
+            },
+        );
+    } else if address.starts_with("https://") {
+        draw_icon_lock(&painter, icon_center, theme::TEXT_MUTED);
+    } else {
+        draw_icon_globe(&painter, icon_center, theme::TEXT_MUTED);
+    }
+
+    let omni_font = theme::font(13.5);
+    let omni_row_h = ctx.fonts_mut(|fonts| fonts.row_height(&omni_font));
+    let text_rect = Rect::from_min_max(
+        pos2(
+            omni_rect.left() + 30.0,
+            omni_rect.center().y - omni_row_h / 2.0,
+        ),
+        pos2(
+            omni_rect.right() - 10.0,
+            omni_rect.center().y + omni_row_h / 2.0,
+        ),
+    );
+    let omni_response = ui.put(
+        text_rect,
+        egui::TextEdit::singleline(&mut browser.address)
+            .id(omnibox_id())
+            .frame(egui::Frame::NONE)
+            .margin(Margin::symmetric(0, 0))
+            .font(omni_font)
+            .text_color(theme::TEXT)
+            .hint_text("Поиск в Google или введите адрес")
+            .desired_width(text_rect.width()),
+    );
+
+    if browser.focus_address_requested {
+        omni_response.request_focus();
+        browser.focus_address_requested = false;
+        browser.webview_focused = false;
+        select_all(ctx, omnibox_id(), browser.address.chars().count());
+    }
+    if omni_response.gained_focus() {
+        select_all(ctx, omnibox_id(), browser.address.chars().count());
+    }
+    browser.address_editing = omni_response.has_focus();
+    if browser.address_editing {
+        browser.webview_focused = false;
+    }
+
+    if omni_response.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let text = browser.address.clone();
+        if !text.trim().is_empty() {
+            actions.push(Action::Navigate(text));
+        }
+    }
+    if omni_response.has_focus() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        browser.address = browser
+            .active_tab()
+            .and_then(|tab| tab.url.as_ref())
+            .map(|url| url.to_string())
+            .unwrap_or_default();
+        ctx.memory_mut(|memory| memory.surrender_focus(omnibox_id()));
+        browser.address_editing = false;
+        actions.push(Action::FocusWebview);
+    }
+
+    // ── Waterwolf menu button (wolf logo) ──────────────────────────────────
+    let menu_rect = Rect::from_center_size(pos2(width - 21.0, cy), vec2(30.0, 30.0));
+    let menu_response = ui
+        .interact(menu_rect, Id::unique("waterwolf-menu"), Sense::click())
+        .on_hover_text("Меню Waterwolf");
+    if browser.menu_open || menu_response.hovered() {
+        painter.rect_filled(
+            menu_rect,
+            CornerRadius::same(7),
+            if browser.menu_open {
+                theme::overlay(32)
+            } else {
+                theme::overlay(18)
+            },
+        );
+    }
+    if let Some(textures) = &browser.textures {
+        painter.image(
+            textures.logo_small.id(),
+            menu_rect.shrink(3.0),
+            uv_full(),
+            Color32::WHITE,
+        );
+    }
+    if menu_response.clicked() {
+        actions.push(Action::ToggleMenu);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn nav_button(
+    ui: &mut Ui,
+    painter: &Painter,
+    top_left: Pos2,
+    size: f32,
+    id: &str,
+    enabled: bool,
+    tooltip: &str,
+    icon: fn(&Painter, Pos2, Color32),
+) -> bool {
+    let rect = Rect::from_min_size(top_left, vec2(size, size));
+    let resp = ui.interact(rect, Id::unique(id), Sense::click());
+    let hovered = enabled && resp.hovered();
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::same(7), theme::overlay(20));
+    }
+    let color = if !enabled {
+        theme::TEXT_FAINT
+    } else if hovered {
+        theme::TEXT
+    } else {
+        theme::TEXT_MUTED
+    };
+    icon(painter, rect.center(), color);
+    let resp = if enabled {
+        resp.on_hover_text(tooltip)
+    } else {
+        resp
+    };
+    enabled && resp.clicked()
+}
+
+// ── Page overlays (status text, loading bar) ──────────────────────────────
+
+fn draw_page_overlays(ui: &Ui, ctx: &egui::Context, browser: &Browser, content_rect: Rect) {
+    let painter = ui.painter();
+    let Some(tab) = browser.active_tab() else {
+        return;
+    };
+
+    if tab.is_loading() {
+        let time = ctx.input(|i| i.time) as f32;
+        let track = Rect::from_min_size(content_rect.min, vec2(content_rect.width(), 2.5));
+        painter.rect_filled(track, 0.0, theme::overlay(22));
+        let segment = content_rect.width() * 0.28;
+        let travel = content_rect.width() + segment;
+        let phase = (time * 0.75).fract();
+        let left = content_rect.left() - segment + travel * phase;
+        let seg = Rect::from_min_max(
+            pos2(left.max(content_rect.left()), track.top()),
+            pos2(
+                (left + segment).min(content_rect.right()),
+                track.bottom(),
+            ),
+        );
+        if seg.width() > 1.0 {
+            painter.rect_filled(seg, 0.0, theme::ACCENT);
+        }
+    }
+
+    if let Some(status) = &tab.status_text {
+        if !status.is_empty() {
+            let galley = ellipsized(
+                painter,
+                status,
+                theme::font(12.0),
+                theme::TEXT,
+                (content_rect.width() * 0.6).max(120.0),
+            );
+            let pad = vec2(10.0, 5.0);
+            let size = galley.size() + pad * 2.0;
+            let rect = Rect::from_min_size(
+                pos2(content_rect.left() + 8.0, content_rect.bottom() - size.y - 8.0),
+                size,
+            );
+            painter.rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(20, 24, 33, 235));
+            painter.rect_stroke(
+                rect,
+                CornerRadius::same(6),
+                Stroke::new(1.0, theme::BORDER_SUBTLE),
+                StrokeKind::Inside,
+            );
+            painter.galley(rect.min + pad, galley, theme::TEXT);
+        }
+    }
+}
+
+// ── Start page ────────────────────────────────────────────────────────────
+
+fn draw_start_page(
+    ui: &mut Ui,
+    ctx: &egui::Context,
+    browser: &mut Browser,
+    actions: &mut Vec<Action>,
+    rect: Rect,
+) {
+    let painter = ui.painter().clone();
+    draw_vertical_gradient(&painter, rect, theme::START_TOP, theme::START_BOTTOM);
+
+    let background = ui.interact(rect, Id::unique("waterwolf-start-bg"), Sense::click());
+    if background.clicked() {
+        ctx.memory_mut(|memory| memory.surrender_focus(start_search_id()));
+        browser.webview_focused = false;
+    }
+
+    let center_x = rect.center().x;
+    let anchor_y = rect.top() + (rect.height() * 0.24).max(96.0);
+
+    if let Some(textures) = &browser.textures {
+        let logo_size = 116.0;
+        let logo_rect = Rect::from_center_size(pos2(center_x, anchor_y), vec2(logo_size, logo_size));
+        painter.image(textures.logo_large.id(), logo_rect, uv_full(), Color32::WHITE);
+    }
+
+    painter.text(
+        pos2(center_x, anchor_y + 90.0),
+        Align2::CENTER_CENTER,
+        "Waterwolf",
+        theme::font_display(29.0),
+        theme::TEXT,
+    );
+
+    // Search box
+    let search_width = (rect.width() * 0.5).clamp(360.0, 640.0);
+    let search_height = 46.0;
+    let search_rect = Rect::from_center_size(
+        pos2(center_x, anchor_y + 160.0),
+        vec2(search_width, search_height),
+    );
+    let search_id = start_search_id();
+    let focused = ctx.memory(|memory| memory.has_focus(search_id));
+    let hovered = ctx
+        .pointer_latest_pos()
+        .is_some_and(|pointer| search_rect.contains(pointer));
+    painter.rect_filled(search_rect, CornerRadius::same(23), theme::BG_OMNIBOX);
+    painter.rect_stroke(
+        search_rect,
+        CornerRadius::same(23),
+        Stroke::new(
+            1.0,
+            if focused {
+                theme::BORDER_FOCUS
+            } else if hovered {
+                Color32::from_rgb(0x3a, 0x46, 0x5e)
+            } else {
+                theme::BORDER_SUBTLE
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    draw_icon_search(
+        &painter,
+        pos2(search_rect.left() + 21.0, search_rect.center().y),
+        if focused {
+            theme::ACCENT
+        } else {
+            theme::TEXT_MUTED
+        },
+    );
+
+    let search_font = theme::font(15.0);
+    let search_row_h = ctx.fonts_mut(|fonts| fonts.row_height(&search_font));
+    let text_rect = Rect::from_min_max(
+        pos2(
+            search_rect.left() + 40.0,
+            search_rect.center().y - search_row_h / 2.0,
+        ),
+        pos2(
+            search_rect.right() - 16.0,
+            search_rect.center().y + search_row_h / 2.0,
+        ),
+    );
+    let search_response = ui.put(
+        text_rect,
+        egui::TextEdit::singleline(&mut browser.newtab_query)
+            .id(search_id)
+            .frame(egui::Frame::NONE)
+            .margin(Margin::symmetric(0, 0))
+            .font(search_font)
+            .text_color(theme::TEXT)
+            .hint_text("Поиск или введите адрес")
+            .desired_width(text_rect.width()),
+    );
+    if browser.focus_start_search {
+        search_response.request_focus();
+        browser.focus_start_search = false;
+    }
+    if search_response.has_focus() {
+        browser.webview_focused = false;
+    }
+    if search_response.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let text = browser.newtab_query.clone();
+        if !text.trim().is_empty() {
+            actions.push(Action::Navigate(text));
+        }
+    }
+
+    // Quick links
+    let tile_w = 88.0;
+    let tile_h = 82.0;
+    let gap = 10.0;
+    let tiles = &crate::favicons::QUICK_LINKS;
+    let total_w = tiles.len() as f32 * tile_w + (tiles.len() as f32 - 1.0) * gap;
+    let mut tile_x = center_x - total_w / 2.0;
+    let tile_y = search_rect.bottom() + 34.0;
+    for link in tiles {
+        let name = link.name;
+        let url = link.url;
+        let tile_rect = Rect::from_min_size(pos2(tile_x, tile_y), vec2(tile_w, tile_h));
+        let resp = ui
+            .interact(tile_rect, Id::unique(("waterwolf-tile", name)), Sense::click())
+            .on_hover_text(url);
+        if resp.hovered() {
+            painter.rect_filled(tile_rect, CornerRadius::same(12), theme::overlay(14));
+        }
+        let circle = pos2(tile_rect.center().x, tile_rect.top() + 27.0);
+        let icon = browser.start_icons.texture(ctx, link);
+        match icon {
+            Some(texture) => {
+                let side = 32.0;
+                let icon_rect = Rect::from_center_size(circle, vec2(side, side));
+                painter.image(texture.id(), icon_rect, uv_full(), Color32::WHITE);
+            },
+            None => {
+                painter.circle_filled(circle, 19.0, Color32::from_rgb(link.color[0], link.color[1], link.color[2]));
+                let letter = name.chars().next().unwrap_or('?').to_string();
+                painter.text(
+                    circle,
+                    Align2::CENTER_CENTER,
+                    letter,
+                    theme::font_semibold(16.0),
+                    Color32::WHITE,
+                );
+            },
+        }
+        let galley = ellipsized(&painter, name, theme::font(12.0), theme::TEXT_MUTED, tile_w - 4.0);
+        painter.galley(
+            pos2(
+                tile_rect.center().x - galley.size().x / 2.0,
+                tile_rect.top() + 54.0,
+            ),
+            galley,
+            theme::TEXT_MUTED,
+        );
+        if resp.clicked() {
+            actions.push(Action::Navigate(url.to_owned()));
+        }
+        tile_x += tile_w + gap;
+    }
+
+    painter.text(
+        pos2(center_x, rect.bottom() - 22.0),
+        Align2::CENTER_CENTER,
+        "Waterwolf 0.1 · движок Servo · Rust",
+        theme::font(11.5),
+        theme::TEXT_FAINT,
+    );
+}
+
+fn draw_vertical_gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 3, 2);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+// ── Menu & about ──────────────────────────────────────────────────────────
+
+fn draw_menu(
+    ctx: &egui::Context,
+    browser: &mut Browser,
+    actions: &mut Vec<Action>,
+    width: f32,
+    top: f32,
+) {
+    if !browser.menu_open {
+        return;
+    }
+    let anchor = pos2(width - 8.0, top + theme::CHROME_H + 2.0);
+    let area = egui::Area::new(Id::unique("waterwolf-menu-popup"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor)
+        .pivot(Align2::RIGHT_TOP)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(theme::PANEL_BG)
+                .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(6, 6))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(248.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    menu_item(ui, "Новая вкладка", Some("Ctrl+T"), actions, Action::NewTab);
+                    menu_item(ui, "Обновить", Some("F5"), actions, Action::Reload);
+                    menu_item(ui, "Назад", Some("Alt+←"), actions, Action::Back);
+                    menu_item(ui, "Вперёд", Some("Alt+→"), actions, Action::Forward);
+                    menu_separator(ui);
+                    menu_item(ui, "О Waterwolf", None, actions, Action::OpenAbout);
+                    menu_item(ui, "Выход", None, actions, Action::Quit);
+                });
+        });
+
+    browser.menu_rect = area.response.rect;
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let inside = pointer.is_some_and(|pointer| area.response.rect.contains(pointer));
+        if !inside {
+            actions.push(Action::CloseMenu);
+        }
+    }
+}
+
+fn menu_item(
+    ui: &mut Ui,
+    label: &str,
+    shortcut: Option<&str>,
+    actions: &mut Vec<Action>,
+    action: Action,
+) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), theme::overlay(20));
+    }
+    ui.painter().text(
+        pos2(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::font(13.0),
+        theme::TEXT,
+    );
+    if let Some(shortcut) = shortcut {
+        ui.painter().text(
+            pos2(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            theme::font(11.5),
+            theme::TEXT_FAINT,
+        );
+    }
+    if resp.clicked() {
+        actions.push(action);
+        actions.push(Action::CloseMenu);
+    }
+}
+
+fn menu_separator(ui: &mut Ui) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme::BORDER_SUBTLE);
+    ui.add_space(4.0);
+}
+
+fn draw_tab_menu(
+    ctx: &egui::Context,
+    browser: &mut Browser,
+    actions: &mut Vec<Action>,
+    width: f32,
+    height: f32,
+) {
+    let Some(state) = browser.tab_menu.clone() else {
+        return;
+    };
+    let tab_id = state.tab_id;
+    let Some(index) = browser.tab_index(tab_id) else {
+        browser.tab_menu = None;
+        return;
+    };
+    let tab_count = browser.tabs.len();
+    let is_active = index == browser.active;
+    let can_unload = !is_active && browser.tabs[index].webview.is_some();
+    let pos = pos2(
+        state.pos.x.clamp(4.0, (width - 240.0).max(4.0)),
+        state.pos.y.clamp(4.0, (height - 220.0).max(4.0)),
+    );
+    let area = egui::Area::new(Id::unique("waterwolf-tab-menu"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(theme::PANEL_BG)
+                .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(6, 6))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 18,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(224.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    menu_item(ui, "Дублировать вкладку", None, actions, Action::DuplicateTab(tab_id));
+                    if can_unload {
+                        menu_item(ui, "Выгрузить из памяти", None, actions, Action::UnloadTab(tab_id));
+                    }
+                    menu_separator(ui);
+                    menu_item(ui, "Закрыть вкладку", Some("Ctrl+W"), actions, Action::CloseTab(tab_id));
+                    if tab_count > 1 {
+                        menu_item(ui, "Закрыть другие вкладки", None, actions, Action::CloseOtherTabs(tab_id));
+                    }
+                });
+        });
+    browser.menu_rect = area.response.rect;
+    if ctx.input(|i| i.pointer.any_pressed()) {
+        let pointer = ctx.input(|i| i.pointer.interact_pos());
+        let inside = pointer.is_some_and(|pointer| area.response.rect.contains(pointer));
+        if !inside {
+            browser.tab_menu = None;
+        }
+    }
+}
+
+fn draw_about(ctx: &egui::Context, browser: &Browser, actions: &mut Vec<Action>) {
+    if !browser.about_open {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new("О Waterwolf")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, vec2(0.0, -24.0))
+        .show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.vertical_centered(|ui| {
+                if let Some(textures) = &browser.textures {
+                    let (rect, _) = ui.allocate_exact_size(vec2(88.0, 88.0), Sense::hover());
+                    ui.painter().image(
+                        textures.logo_large.id(),
+                        rect,
+                        uv_full(),
+                        Color32::WHITE,
+                    );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Waterwolf")
+                        .font(theme::font_display(22.0))
+                        .color(theme::TEXT),
+                );
+                ui.label(
+                    egui::RichText::new("Версия 0.1.0 · личный браузер")
+                        .size(12.5)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("Движок: Servo 0.9 (WebRender + Stylo)")
+                        .size(12.0)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new("Оболочка: egui 0.38 · Rust")
+                        .size(12.0)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(12.0);
+                if ui.button("Закрыть").clicked() {
+                    actions.push(Action::CloseAbout);
+                }
+            });
+        });
+    if !open {
+        actions.push(Action::CloseAbout);
+    }
+}
+
+// ── Icons ─────────────────────────────────────────────────────────────────
+
+fn draw_icon_back(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    painter.line_segment([pos2(c.x - 6.0, c.y), pos2(c.x + 8.0, c.y)], stroke);
+    painter.line_segment([pos2(c.x - 6.0, c.y), pos2(c.x - 0.5, c.y - 5.5)], stroke);
+    painter.line_segment([pos2(c.x - 6.0, c.y), pos2(c.x - 0.5, c.y + 5.5)], stroke);
+}
+
+fn draw_icon_forward(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    painter.line_segment([pos2(c.x + 6.0, c.y), pos2(c.x - 8.0, c.y)], stroke);
+    painter.line_segment([pos2(c.x + 6.0, c.y), pos2(c.x + 0.5, c.y - 5.5)], stroke);
+    painter.line_segment([pos2(c.x + 6.0, c.y), pos2(c.x + 0.5, c.y + 5.5)], stroke);
+}
+
+fn draw_icon_reload(painter: &Painter, c: Pos2, color: Color32) {
+    let radius = 6.8;
+    let start = -std::f32::consts::FRAC_PI_2 + 0.7;
+    let sweep = std::f32::consts::TAU - 1.4;
+    let steps = 22;
+    let points: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let angle = start + sweep * (i as f32 / steps as f32);
+            pos2(c.x + radius * angle.cos(), c.y + radius * angle.sin())
+        })
+        .collect();
+    let stroke = Stroke::new(1.8, color);
+    let tip = *points.last().unwrap();
+    let before = points[points.len() - 3];
+    let dir = (tip - before).normalized();
+    let perp = vec2(-dir.y, dir.x);
+    painter.line(points, stroke);
+    painter.line_segment([tip, tip - dir * 5.5 + perp * 4.0], stroke);
+    painter.line_segment([tip, tip - dir * 5.5 - perp * 4.0], stroke);
+}
+
+fn draw_icon_stop(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.8, color);
+    let s = 5.5;
+    painter.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], stroke);
+    painter.line_segment([pos2(c.x - s, c.y + s), pos2(c.x + s, c.y - s)], stroke);
+}
+
+fn draw_icon_home(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.7, color);
+    painter.line(
+        vec![
+            pos2(c.x - 8.0, c.y - 0.5),
+            pos2(c.x, c.y - 7.5),
+            pos2(c.x + 8.0, c.y - 0.5),
+        ],
+        stroke,
+    );
+    painter.line(
+        vec![
+            pos2(c.x - 5.5, c.y - 1.5),
+            pos2(c.x - 5.5, c.y + 7.0),
+            pos2(c.x + 5.5, c.y + 7.0),
+            pos2(c.x + 5.5, c.y - 1.5),
+        ],
+        stroke,
+    );
+    painter.line_segment([pos2(c.x - 2.0, c.y + 7.0), pos2(c.x - 2.0, c.y + 2.0)], stroke);
+    painter.line_segment([pos2(c.x + 2.0, c.y + 7.0), pos2(c.x + 2.0, c.y + 2.0)], stroke);
+    painter.line_segment([pos2(c.x - 2.0, c.y + 2.0), pos2(c.x + 2.0, c.y + 2.0)], stroke);
+}
+
+fn draw_icon_search(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.7, color);
+    painter.circle_stroke(pos2(c.x - 1.5, c.y - 1.5), 5.0, stroke);
+    painter.line_segment([pos2(c.x + 2.2, c.y + 2.2), pos2(c.x + 6.0, c.y + 6.0)], stroke);
+}
+
+fn draw_icon_globe(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let radius = 6.2;
+    painter.circle_stroke(c, radius, stroke);
+    painter.line_segment([pos2(c.x - radius, c.y), pos2(c.x + radius, c.y)], stroke);
+    let ellipse: Vec<Pos2> = (0..=20)
+        .map(|i| {
+            let angle = std::f32::consts::TAU * (i as f32 / 20.0);
+            pos2(c.x + radius * 0.45 * angle.sin(), c.y + radius * angle.cos())
+        })
+        .collect();
+    painter.line(ellipse, stroke);
+}
+
+fn draw_icon_lock(painter: &Painter, c: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let body = Rect::from_center_size(pos2(c.x, c.y + 2.5), vec2(10.0, 8.0));
+    painter.rect_stroke(body, CornerRadius::same(2), stroke, StrokeKind::Inside);
+    let shackle: Vec<Pos2> = (0..=12)
+        .map(|i| {
+            let angle = std::f32::consts::PI + std::f32::consts::PI * (i as f32 / 12.0);
+            pos2(c.x + 3.5 * angle.cos(), c.y - 1.5 + 3.5 * angle.sin())
+        })
+        .collect();
+    painter.line(shackle, stroke);
+}
+
+// ── Text selection helper ─────────────────────────────────────────────────
+
+fn select_all(ctx: &egui::Context, id: Id, char_count: usize) {
+    if let Some(mut state) = TextEditState::load(ctx, id) {
+        state.cursor.set_char_range(Some(CCursorRange::two(
+            CCursor::new(0),
+            CCursor::new(char_count),
+        )));
+        state.store(ctx, id);
+    }
+}

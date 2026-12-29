@@ -1,0 +1,11 @@
+﻿{
+    "url":  "",
+    "monitor":  2,
+    "pid":  17448,
+    "window_visible_ms":  319,
+    "settle_seconds":  8,
+    "process_count":  1,
+    "working_set_mb":  57.6,
+    "private_mb":  84.5,
+    "measured_at":  "2026-12-29T15:40:11.1923186+05:00"
+}

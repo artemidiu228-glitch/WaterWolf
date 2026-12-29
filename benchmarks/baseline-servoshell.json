@@ -1,0 +1,10 @@
+﻿{
+    "url":  "https://example.com",
+    "pid":  22152,
+    "window_appear_ms":  223,
+    "settle_seconds":  8,
+    "process_count":  1,
+    "working_set_mb":  141.2,
+    "private_mb":  226.8,
+    "measured_at":  "2026-12-29T03:08:34.7910964+05:00"
+}

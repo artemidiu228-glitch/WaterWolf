@@ -1,0 +1,27 @@
+[package]
+name = "waterwolf-app"
+version.workspace = true
+edition.workspace = true
+description = "Waterwolf — personal Firefox-like browser built on Servo"
+
+[[bin]]
+name = "waterwolf"
+path = "src/main.rs"
+
+[dependencies]
+servo = { workspace = true }
+servo-allocator = { workspace = true }
+stylo_static_prefs = { workspace = true }
+egui = { workspace = true }
+egui-winit = { workspace = true }
+egui_glow = { workspace = true }
+glow = { workspace = true }
+winit = { workspace = true }
+euclid = { workspace = true }
+keyboard-types = { workspace = true }
+url = { workspace = true }
+rustls = { workspace = true }
+log = { workspace = true }
+image = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

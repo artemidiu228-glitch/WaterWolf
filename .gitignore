@@ -1,0 +1,10 @@
+# Build artifacts (target-dir is redirected to the Servo checkout by .cargo/config.toml)
+/target/
+*.log
+
+# Scratch output of the helper scripts
+/shots/_hidden*
+/shots/err.txt
+
+# Copy of a Firefox profile used for the baseline benchmarks (contains personal data)
+/benchmarks/ff-bench-profile/

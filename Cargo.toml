@@ -1,0 +1,55 @@
+[workspace]
+resolver = "3"
+members = ["crates/waterwolf-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+# Engine: local Servo checkout (built artifacts are shared via .cargo/config.toml target-dir).
+servo = { path = "../../Downloads/wolfity/servo/components/servo", default-features = false, features = [
+    "background_hang_monitor",
+    "bluetooth",
+    "bundled",
+    "default_tooling",
+    "default_web_features",
+    "gamepad",
+    "geolocation",
+    "js_jit",
+    "multiprocess",
+    "no-wgl",
+    "storage-sql-conformance",
+    "testbinding",
+] }
+servo-allocator = { path = "../../Downloads/wolfity/servo/components/allocator", features = ["use-jemalloc"] }
+# Stylo static preferences (shared with Servo's style engine; used to enable
+# modern CSS features such as :has()).
+stylo_static_prefs = { git = "https://github.com/servo/stylo", rev = "6eb34ea2550e30902a2f8d321a7523d59853caf0" }
+
+# Shell
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
+egui-winit = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "wayland"] }
+egui_glow = { version = "0.38", features = ["winit"] }
+glow = "0.17.0"
+winit = "0.30.13"
+
+# Shared types
+euclid = "0.22"
+keyboard-types = { version = "0.8.3", features = ["serde", "webdriver"] }
+webrender_api = "0.70"
+url = "2.5"
+
+# Networking / misc
+rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "aws-lc-rs"] }
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Maximum-speed release build: thin LTO across all crates, a single codegen
+# unit per crate, stripped symbols (smaller binary, faster cold load).
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

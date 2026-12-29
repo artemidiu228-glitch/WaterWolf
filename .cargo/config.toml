@@ -1,0 +1,9 @@
+[build]
+# Reuse the Servo checkout's target directory: it already contains every engine
+# dependency compiled with the exact same feature set, plus the runtime DLLs
+# (ANGLE libEGL/libGLESv2, VC runtime) that waterwolf.exe needs next to it.
+target-dir = "../../Downloads/wolfity/servo/target"
+
+[env]
+# mozangle (ANGLE, used by Servo's WebGL/GL backend on Windows) runs bindgen.
+LIBCLANG_PATH = "C:/Users/degradant/tools/llvm/bin"
