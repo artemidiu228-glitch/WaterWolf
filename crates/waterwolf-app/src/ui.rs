@@ -813,6 +813,7 @@ fn draw_toolbar(
             .frame(egui::Frame::NONE)
             .margin(Margin::symmetric(0, 0))
             .font(omni_font)
+            .align(Align2::LEFT_CENTER)
             .text_color(theme::TEXT)
             .hint_text(format!(
                 "Поиск в {} или введите адрес",
@@ -1178,6 +1179,7 @@ fn draw_start_page(
             .frame(egui::Frame::NONE)
             .margin(Margin::symmetric(0, 0))
             .font(search_font)
+            .align(Align2::LEFT_CENTER)
             .text_color(theme::TEXT)
             .hint_text("Поиск или введите адрес")
             .desired_width(text_rect.width()),
@@ -2082,6 +2084,7 @@ fn draw_dialog(ctx: &egui::Context, browser: &mut Browser) {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut input)
                             .font(theme::font(14.0))
+                            .align(Align2::LEFT_CENTER)
                             .text_color(theme::TEXT)
                             .desired_width(f32::INFINITY),
                     );
@@ -2166,15 +2169,15 @@ fn draw_findbar(
     if !browser.find_open {
         return;
     }
-    let width = 392.0;
     let anchor = pos2(
-        (content_rect.right() - width - 16.0).max(content_rect.left() + 8.0),
+        (content_rect.right() - 48.0).max(content_rect.left() + 440.0),
         content_rect.top() + 12.0,
     );
     let mut submitted: Option<i32> = None;
     egui::Area::new(Id::unique("waterwolf-findbar"))
         .order(egui::Order::Foreground)
         .fixed_pos(anchor)
+        .pivot(Align2::RIGHT_TOP)
         .show(ctx, |ui| {
             popup_frame().show(ui, |ui| {
                 let row_h = 26.0;
@@ -2190,6 +2193,7 @@ fn draw_findbar(
                         .frame(egui::Frame::NONE)
                         .margin(Margin::symmetric(8, 0))
                         .font(theme::font(13.0))
+                        .align(Align2::LEFT_CENTER)
                         .text_color(theme::TEXT)
                         .hint_text("Найти на странице")
                         .desired_width(210.0)
@@ -2665,6 +2669,7 @@ fn draw_library_page(
         .frame(egui::Frame::NONE)
         .margin(Margin::symmetric(0, 0))
         .font(theme::font(13.0))
+        .align(Align2::LEFT_CENTER)
         .text_color(theme::TEXT)
         .hint_text(hint)
         .desired_width(edit_rect.width())
@@ -3216,6 +3221,7 @@ fn draw_settings_page(
                             ui.add(
                                 egui::TextEdit::singleline(&mut browser.settings_search_input)
                                     .font(theme::font(13.0))
+                                    .align(Align2::LEFT_CENTER)
                                     .text_color(theme::TEXT)
                                     .hint_text("https://example.com/search?q=%s")
                                     .desired_width(400.0),
@@ -3244,6 +3250,7 @@ fn draw_settings_page(
                             ui.add(
                                 egui::TextEdit::singleline(&mut browser.settings_home_input)
                                     .font(theme::font(13.0))
+                                    .align(Align2::LEFT_CENTER)
                                     .text_color(theme::TEXT)
                                     .hint_text("https://…")
                                     .desired_width(400.0),
