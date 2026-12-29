@@ -209,6 +209,8 @@ pub struct Browser {
     pub omni_prev_text: String,
     /// User settings: search engine, home page.
     pub settings: crate::settings::Settings,
+    /// Last non-zero media volume (restored when un-muting).
+    pub volume_before_mute: f32,
     /// Edit buffers of the `waterwolf://settings` page.
     pub settings_home_input: String,
     pub settings_search_input: String,
@@ -233,6 +235,12 @@ pub struct Browser {
 
 impl Browser {
     fn new(wake: EventLoopProxy<UserEvent>) -> Self {
+        let settings = crate::settings::Settings::load();
+        let volume_before_mute = if settings.volume > 0.0 {
+            settings.volume
+        } else {
+            1.0
+        };
         Self {
             tabs: Vec::new(),
             active: 0,
@@ -271,7 +279,8 @@ impl Browser {
             omni_selected: None,
             omni_dismissed: false,
             omni_prev_text: String::new(),
-            settings: crate::settings::Settings::load(),
+            settings,
+            volume_before_mute,
             settings_home_input: String::new(),
             settings_search_input: String::new(),
             page_fullscreen: false,
@@ -350,6 +359,11 @@ pub enum Action {
         name: String,
     },
     SetHomepage(String),
+    SetVolume(f32),
+    SetVerticalTabs(bool),
+    ToggleVerticalTabs,
+    SetOpenNewInCurrent(bool),
+    SetRestoreSession(bool),
     ClearHistory,
     RemoveBookmark(String),
     RemoveHistoryEntry(String),
@@ -1168,28 +1182,55 @@ impl AppCore {
         self.navigate_index(index, url);
     }
 
-    /// Home button: open the configured home page, or the built-in start page.
+    /// Home button: open the configured home page, or the built-in start page
+    /// in the current tab.
     fn go_home(self: &Rc<Self>) {
-        let (homepage, has_webview) = {
-            let browser = self.browser.borrow();
-            (
-                browser.settings.homepage.clone(),
-                browser
-                    .active_tab()
-                    .is_some_and(|tab| tab.webview.is_some()),
-            )
-        };
+        let homepage = self.browser.borrow().settings.homepage.clone();
         if !homepage.trim().is_empty() {
             self.navigate_active(homepage.trim());
-        } else if has_webview {
-            self.new_tab();
-        } else {
-            let mut browser = self.browser.borrow_mut();
-            browser.focus_start_search = true;
-            browser.webview_focused = false;
-            drop(browser);
-            self.window.request_redraw();
+            return;
         }
+        let mut browser = self.browser.borrow_mut();
+        let index = browser.active;
+        let is_start = browser
+            .tabs
+            .get(index)
+            .is_some_and(|tab| tab.is_start_page());
+        if !is_start {
+            if let Some(tab) = browser.tabs.get_mut(index) {
+                tab.webview = None;
+                tab.offscreen = None;
+                tab.unloaded = false;
+                tab.shown = false;
+                tab.url = None;
+                tab.title.clear();
+                tab.load_status = LoadStatus::Complete;
+                tab.can_go_back = false;
+                tab.can_go_forward = false;
+                tab.favicon = None;
+                tab.favicon_dirty = false;
+                tab.status_text = None;
+                tab.animating = false;
+                tab.zoom = 1.0;
+            }
+        }
+        browser.address.clear();
+        browser.address_editing = false;
+        browser.focus_address_requested = false;
+        browser.webview_focused = false;
+        browser.focus_start_search = true;
+        browser.newtab_query.clear();
+        browser.find_open = false;
+        browser.find_query.clear();
+        browser.find_counter.clear();
+        browser.find_sent_query.clear();
+        browser.menu_open = false;
+        browser.controls.dismiss_all();
+        browser.session_dirty = true;
+        drop(browser);
+        self.sync_tabs();
+        self.update_window_title();
+        self.window.request_redraw();
     }
 
     /// "Сохранить ссылку как…" / "Сохранить изображение как…": ask for the
@@ -1534,6 +1575,43 @@ impl AppCore {
         }
     }
 
+    /// Push browser-wide page preferences (volume, open-links-in-current-tab)
+    /// into one page's user-script state.
+    fn apply_page_prefs_to(&self, webview: &WebView) {
+        let (volume, open_new) = {
+            let browser = self.browser.borrow();
+            (browser.settings.volume, browser.settings.open_new_in_current)
+        };
+        let script = format!(
+            "window.__wwOpenNewInCurrent = {open_new}; \
+             if (window.__wwSetVolume) window.__wwSetVolume({volume:.3});"
+        );
+        webview.evaluate_javascript(script, |_| {});
+    }
+
+    /// Push browser-wide page preferences into every loaded tab.
+    fn apply_page_prefs_all(&self) {
+        let (volume, open_new, webviews) = {
+            let browser = self.browser.borrow();
+            (
+                browser.settings.volume,
+                browser.settings.open_new_in_current,
+                browser
+                    .tabs
+                    .iter()
+                    .filter_map(|tab| tab.webview.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let script = format!(
+            "window.__wwOpenNewInCurrent = {open_new}; \
+             if (window.__wwSetVolume) window.__wwSetVolume({volume:.3});"
+        );
+        for webview in webviews {
+            webview.evaluate_javascript(script.clone(), |_| {});
+        }
+    }
+
     // ── Actions ───────────────────────────────────────────────────────────
 
     pub fn perform(self: &Rc<Self>, action: Action) {
@@ -1678,6 +1756,52 @@ impl AppCore {
             },
             Action::SetHomepage(homepage) => {
                 self.browser.borrow_mut().settings.set_homepage(&homepage);
+                self.window.request_redraw();
+            },
+            Action::SetVolume(volume) => {
+                let volume = if volume.is_finite() {
+                    volume.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.settings.set_volume(volume);
+                    if volume > 0.0 {
+                        browser.volume_before_mute = volume;
+                    }
+                }
+                self.apply_page_prefs_all();
+                self.window.request_redraw();
+            },
+            Action::SetVerticalTabs(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_vertical_tabs(enabled);
+                self.window.request_redraw();
+            },
+            Action::ToggleVerticalTabs => {
+                let enabled = !self.browser.borrow().settings.vertical_tabs;
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_vertical_tabs(enabled);
+                self.window.request_redraw();
+            },
+            Action::SetOpenNewInCurrent(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_open_new_in_current(enabled);
+                self.apply_page_prefs_all();
+                self.window.request_redraw();
+            },
+            Action::SetRestoreSession(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_restore_session(enabled);
                 self.window.request_redraw();
             },
             Action::ClearHistory => {
@@ -2031,6 +2155,9 @@ impl WebViewDelegate for TabDelegate {
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         if let Some(core) = self.core.upgrade() {
             core.on_load_status_changed(webview.id(), status);
+            if matches!(status, LoadStatus::HeadParsed | LoadStatus::Complete) {
+                core.apply_page_prefs_to(&webview);
+            }
         }
     }
 

@@ -363,9 +363,19 @@ def import_prefs(ff, ww, backup, stats):
     ):
         settings["homepage"] = homepage
         changed = True
+    vertical = prefs.get("sidebar.verticalTabs")
+    if isinstance(vertical, bool) and settings.get("vertical_tabs") != vertical:
+        settings["vertical_tabs"] = vertical
+        changed = True
+    open_new = prefs.get("browser.link.open_newwindow")
+    if open_new == 1 and settings.get("open_new_in_current") is not True:
+        settings["open_new_in_current"] = True
+        changed = True
     if changed:
         backup.write_text(settings_path, json.dumps(settings, ensure_ascii=False, indent=2))
     stats["settings"] = (settings.get("search_name", ""), settings.get("homepage", ""), changed)
+    if isinstance(vertical, bool):
+        stats["vertical_tabs"] = vertical
 
 
 # ── Cookies ───────────────────────────────────────────────────────────────

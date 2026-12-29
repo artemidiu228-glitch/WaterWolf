@@ -66,34 +66,96 @@ const WEB_ANIMATIONS_SHIM: &str = r#"(function () {
 })();"#;
 
 /// In-page find: `__wwFind(query, dir)` highlights the current match with a
-/// DOM selection, scrolls it into view and returns `"index/total"` (or
-/// `"0/0"`). `__wwClearFind()` clears the selection.
+/// DOM selection and an overlay box, scrolls the page (and any scrollable
+/// containers) so the match is centered, and returns `"index/total"` (or
+/// `"0/0"`). `__wwClearFind()` clears the selection and the overlay.
 const FIND_SCRIPT: &str = r#"(function () {
-  var state = { query: '', matches: [], index: 0 };
+  var state = { query: '', matches: [], index: 0, range: null };
+  var overlay = null;
+  function ensureOverlay() {
+    if (overlay && overlay.parentNode) return overlay;
+    overlay = document.getElementById('__ww-find-highlight');
+    if (!overlay) {
+      overlay = document.createElement('div');
+      overlay.id = '__ww-find-highlight';
+      overlay.style.cssText =
+        'position:fixed;left:0;top:0;width:0;height:0;display:none;' +
+        'pointer-events:none;z-index:2147483647;box-sizing:border-box;' +
+        'background:rgba(255,196,0,0.35);' +
+        'box-shadow:0 0 0 1.5px rgba(255,170,0,0.95);border-radius:2px;';
+      (document.documentElement || document.body).appendChild(overlay);
+    }
+    return overlay;
+  }
+  function hideOverlay() {
+    if (overlay) overlay.style.display = 'none';
+  }
+  function updateOverlay() {
+    if (!state.range) {
+      hideOverlay();
+      return;
+    }
+    try {
+      var rect = state.range.getBoundingClientRect();
+      if (!rect || (rect.width <= 0 && rect.height <= 0)) {
+        hideOverlay();
+        return;
+      }
+      var box = ensureOverlay();
+      box.style.display = 'block';
+      box.style.left = Math.max(0, rect.left) + 'px';
+      box.style.top = Math.max(0, rect.top) + 'px';
+      box.style.width = Math.max(1, rect.width) + 'px';
+      box.style.height = Math.max(1, rect.height) + 'px';
+    } catch (e) {
+      hideOverlay();
+    }
+  }
+  function collectFrom(root, out) {
+    if (!root) return;
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (node.nodeType === 3) {
+          var parent = node.parentElement;
+          if (!parent) return NodeFilter.FILTER_REJECT;
+          var tag = parent.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') {
+            return NodeFilter.FILTER_REJECT;
+          }
+          if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+          try {
+            var rects = parent.getClientRects ? parent.getClientRects() : null;
+            if (rects && rects.length === 0) {
+              var disp = window.getComputedStyle(parent).display;
+              if (disp !== 'contents') return NodeFilter.FILTER_REJECT;
+            }
+          } catch (e) {}
+          return NodeFilter.FILTER_ACCEPT;
+        }
+        if (node.nodeType === 1) {
+          if (node.shadowRoot) collectFrom(node.shadowRoot, out);
+          return NodeFilter.FILTER_SKIP;
+        }
+        return NodeFilter.FILTER_SKIP;
+      }
+    });
+    var node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === 3) out.push(node);
+    }
+  }
   function collect() {
     var root = document.body || document.documentElement;
     if (!root) return [];
     var nodes = [];
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: function (node) {
-        var parent = node.parentElement;
-        if (!parent) return NodeFilter.FILTER_REJECT;
-        var tag = parent.tagName;
-        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') {
-          return NodeFilter.FILTER_REJECT;
-        }
-        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    var node;
-    while ((node = walker.nextNode())) nodes.push(node);
+    collectFrom(root, nodes);
     return nodes;
   }
   function build(query) {
     state.query = query;
     state.matches = [];
     state.index = 0;
+    state.range = null;
     var needle = query.toLowerCase();
     if (!needle) return;
     var nodes = collect();
@@ -108,30 +170,85 @@ const FIND_SCRIPT: &str = r#"(function () {
       }
     }
   }
-  function highlight() {
+  function rangeRect() {
+    if (!state.range) return null;
+    try {
+      var r = state.range.getBoundingClientRect();
+      return r && (r.width > 0 || r.height > 0) ? r : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function scrollToCurrent() {
+    var match = state.matches[state.index];
+    if (!match) return;
+    var node = match.node.parentElement;
+    var guard = 0;
+    while (node && node !== document.documentElement && guard++ < 40) {
+      try {
+        var style = window.getComputedStyle(node);
+        var oy = style.overflowY;
+        var ox = style.overflowX;
+        var canY = (oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
+          node.scrollHeight > node.clientHeight + 1;
+        var canX = (ox === 'auto' || ox === 'scroll' || ox === 'overlay') &&
+          node.scrollWidth > node.clientWidth + 1;
+        if (canY || canX) {
+          var r = rangeRect();
+          if (!r) break;
+          var box = node.getBoundingClientRect();
+          if (canY) {
+            node.scrollTop += (r.top + r.height / 2) - (box.top + node.clientHeight / 2);
+          }
+          if (canX) {
+            node.scrollLeft += (r.left + r.width / 2) - (box.left + node.clientWidth / 2);
+          }
+        }
+      } catch (e) {}
+      node = node.parentElement;
+    }
+    var r = rangeRect();
+    if (r) {
+      var dy = (r.top + r.height / 2) - window.innerHeight / 2;
+      if (Math.abs(dy) > 1) window.scrollBy(0, dy);
+      var dx = (r.left + r.width / 2) - window.innerWidth / 2;
+      if (Math.abs(dx) > 1 && document.documentElement.scrollWidth > window.innerWidth) {
+        window.scrollBy(dx, 0);
+      }
+    }
+    updateOverlay();
+    window.requestAnimationFrame(updateOverlay);
+    window.setTimeout(updateOverlay, 60);
+  }
+  function highlight(scroll) {
     var match = state.matches[state.index];
     if (!match) return;
     try {
       var range = document.createRange();
       range.setStart(match.node, match.start);
       range.setEnd(match.node, match.end);
+      state.range = range;
       var selection = window.getSelection();
       if (selection) {
         selection.removeAllRanges();
         selection.addRange(range);
       }
-      var rect = range.getBoundingClientRect();
-      if (rect && (rect.top < 0 || rect.bottom > window.innerHeight)) {
-        window.scrollBy(0, rect.top - window.innerHeight / 2);
-      }
-    } catch (e) {}
+    } catch (e) {
+      state.range = null;
+    }
+    if (scroll) scrollToCurrent();
+    else updateOverlay();
   }
+  window.addEventListener('scroll', function () {
+    if (state.range) updateOverlay();
+  }, true);
+  window.addEventListener('resize', function () {
+    if (state.range) updateOverlay();
+  });
   window.__wwFind = function (query, dir) {
     query = String(query === undefined || query === null ? '' : query);
     if (!query) {
-      state.query = '';
-      state.matches = [];
-      state.index = 0;
+      window.__wwClearFind();
       return '0/0';
     }
     var fresh = query !== state.query;
@@ -143,18 +260,108 @@ const FIND_SCRIPT: &str = r#"(function () {
     } else if (dir !== 0) {
       state.index = (state.index + (dir > 0 ? 1 : -1) + total) % total;
     }
-    highlight();
+    highlight(fresh || dir !== 0);
     return (state.index + 1) + '/' + total;
   };
   window.__wwClearFind = function () {
     state.query = '';
     state.matches = [];
     state.index = 0;
+    state.range = null;
+    hideOverlay();
     try {
       var selection = window.getSelection();
       if (selection) selection.removeAllRanges();
     } catch (e) {}
     return '';
+  };
+})();"#;
+
+/// Browser-wide media volume: `__wwSetVolume(0..1)` sets the volume of all
+/// `<video>`/`<audio>` elements, including ones created later. The value is
+/// applied again on every `play` / `loadedmetadata` event.
+const VOLUME_SCRIPT: &str = r#"(function () {
+  window.__wwVolume = 1;
+  function apply(el, unmute) {
+    if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+    var v = Number(window.__wwVolume);
+    if (!(v >= 0)) v = 0;
+    if (v > 1) v = 1;
+    try {
+      el.volume = v;
+      if (unmute) el.muted = v <= 0;
+    } catch (e) {}
+  }
+  function applyTree(root, unmute) {
+    if (!root) return;
+    try {
+      var list = root.querySelectorAll ? root.querySelectorAll('video,audio') : [];
+      for (var i = 0; i < list.length; i++) apply(list[i], unmute);
+    } catch (e) {}
+  }
+  window.__wwSetVolume = function (v) {
+    v = Number(v);
+    if (!(v >= 0)) v = 0;
+    if (v > 1) v = 1;
+    window.__wwVolume = v;
+    applyTree(document, true);
+    return v;
+  };
+  document.addEventListener('play', function (e) { apply(e.target, false); }, true);
+  document.addEventListener('playing', function (e) { apply(e.target, false); }, true);
+  document.addEventListener('loadedmetadata', function (e) { apply(e.target, false); }, true);
+  document.addEventListener('loadstart', function (e) { apply(e.target, false); }, true);
+  if (window.HTMLMediaElement && HTMLMediaElement.prototype.play) {
+    var origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      apply(this, false);
+      return origPlay.apply(this, arguments);
+    };
+  }
+})();"#;
+
+/// Open links that ask for a new tab (`target=_blank`, `window.open`) in the
+/// current tab unless the user holds a modifier or opens them from the
+/// context menu. Toggled by `window.__wwOpenNewInCurrent`.
+const OPEN_NEW_IN_CURRENT_SCRIPT: &str = r#"(function () {
+  if (window.top !== window) return;
+  window.__wwOpenNewInCurrent = true;
+  function resolve(url) {
+    try {
+      var u = new URL(String(url), window.location.href);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  document.addEventListener('click', function (e) {
+    if (!window.__wwOpenNewInCurrent) return;
+    if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    var el = e.target;
+    while (el && el !== document && !(el.tagName === 'A' && el.href)) el = el.parentElement;
+    if (!el || el.tagName !== 'A' || !el.href) return;
+    if (el.hasAttribute && el.hasAttribute('download')) return;
+    var target = (el.getAttribute('target') || '').toLowerCase();
+    if (target !== '_blank' && target !== '_new') return;
+    var href = resolve(el.href);
+    if (!href) return;
+    e.preventDefault();
+    e.stopPropagation();
+    window.location.href = href;
+  }, true);
+  var origOpen = window.open;
+  window.open = function (url) {
+    if (window.__wwOpenNewInCurrent && typeof url === 'string') {
+      var text = url.trim();
+      if (text && text.toLowerCase() !== 'about:blank') {
+        var href = resolve(text);
+        if (href) {
+          window.location.href = href;
+          return window;
+        }
+      }
+    }
+    return origOpen ? origOpen.apply(window, arguments) : null;
   };
 })();"#;
 
@@ -191,6 +398,8 @@ pub fn user_scripts() -> Vec<UserScript> {
     let mut scripts = vec![
         UserScript::new(WEB_ANIMATIONS_SHIM.to_owned(), None),
         UserScript::new(FIND_SCRIPT.to_owned(), None),
+        UserScript::new(VOLUME_SCRIPT.to_owned(), None),
+        UserScript::new(OPEN_NEW_IN_CURRENT_SCRIPT.to_owned(), None),
     ];
     if std::env::var_os("WATERWOLF_FPS_LOG").is_some() {
         scripts.push(UserScript::new(FPS_LOG_SCRIPT.to_owned(), None));

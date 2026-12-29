@@ -374,8 +374,11 @@ impl ApplicationHandler<UserEvent> for App {
 
         core.new_tab();
         let urls = std::mem::take(&mut self.initial_urls);
+        let restore_session = core.browser.borrow().settings.restore_session;
         if urls.is_empty() {
-            core.restore_session();
+            if restore_session {
+                core.restore_session();
+            }
         } else {
             for (index, url) in urls.iter().enumerate() {
                 if index > 0 {

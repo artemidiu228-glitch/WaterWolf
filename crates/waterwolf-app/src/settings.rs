@@ -39,6 +39,18 @@ pub struct Settings {
     /// Home page URL; empty means the built-in start page.
     #[serde(default)]
     pub homepage: String,
+    /// Browser-wide media volume (0.0..=1.0) applied to every page.
+    #[serde(default = "default_volume")]
+    pub volume: f32,
+    /// Firefox-style vertical tab sidebar on the left.
+    #[serde(default)]
+    pub vertical_tabs: bool,
+    /// Open `target=_blank` / `window.open` links in the current tab.
+    #[serde(default = "default_true")]
+    pub open_new_in_current: bool,
+    /// Restore the tabs of the previous session on startup.
+    #[serde(default = "default_true")]
+    pub restore_session: bool,
 }
 
 fn default_template() -> String {
@@ -49,12 +61,24 @@ fn default_name() -> String {
     DEFAULT_SEARCH_NAME.to_owned()
 }
 
+fn default_volume() -> f32 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             search_template: default_template(),
             search_name: default_name(),
             homepage: String::new(),
+            volume: default_volume(),
+            vertical_tabs: false,
+            open_new_in_current: true,
+            restore_session: true,
         }
     }
 }
@@ -73,6 +97,10 @@ impl Settings {
             settings.search_template = default_template();
             settings.search_name = default_name();
         }
+        if !settings.volume.is_finite() {
+            settings.volume = default_volume();
+        }
+        settings.volume = settings.volume.clamp(0.0, 1.0);
         settings
     }
 
@@ -113,6 +141,30 @@ impl Settings {
         } else {
             format!("https://{homepage}")
         };
+        self.save();
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = if volume.is_finite() {
+            volume.clamp(0.0, 1.0)
+        } else {
+            default_volume()
+        };
+        self.save();
+    }
+
+    pub fn set_vertical_tabs(&mut self, enabled: bool) {
+        self.vertical_tabs = enabled;
+        self.save();
+    }
+
+    pub fn set_open_new_in_current(&mut self, enabled: bool) {
+        self.open_new_in_current = enabled;
+        self.save();
+    }
+
+    pub fn set_restore_session(&mut self, enabled: bool) {
+        self.restore_session = enabled;
         self.save();
     }
 
