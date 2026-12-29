@@ -95,6 +95,13 @@ impl Tab {
         self.webview.is_none() && self.url.is_none()
     }
 
+    /// Built-in page rendered by the shell itself (`waterwolf://history`, …).
+    pub fn is_internal(&self) -> bool {
+        self.url
+            .as_ref()
+            .is_some_and(|url| url.scheme() == "waterwolf")
+    }
+
     pub fn is_unloaded(&self) -> bool {
         self.unloaded && self.url.is_some()
     }
@@ -187,6 +194,19 @@ pub struct Browser {
     pub start_icons: StartIcons,
     /// Page controls: `<select>` dropdown, alert/confirm/prompt, context menu.
     pub controls: crate::controls::Controls,
+    /// History and bookmarks (persisted in the profile directory).
+    pub store: crate::store::Store,
+    /// Find-in-page bar state.
+    pub find_open: bool,
+    pub find_query: String,
+    pub find_counter: String,
+    pub find_focus_requested: bool,
+    /// Query that was last sent to the page (to detect edits).
+    pub find_sent_query: String,
+    /// Omnibox suggestions dropdown state.
+    pub omni_selected: Option<usize>,
+    pub omni_dismissed: bool,
+    pub omni_prev_text: String,
 }
 
 impl Browser {
@@ -220,6 +240,15 @@ impl Browser {
             session_dirty: false,
             start_icons: StartIcons::new(wake),
             controls: crate::controls::Controls::default(),
+            store: crate::store::Store::load(),
+            find_open: false,
+            find_query: String::new(),
+            find_counter: String::new(),
+            find_focus_requested: false,
+            find_sent_query: String::new(),
+            omni_selected: None,
+            omni_dismissed: false,
+            omni_prev_text: String::new(),
         }
     }
 
@@ -271,6 +300,17 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    FindOpen,
+    FindClose,
+    Find {
+        query: String,
+        dir: i32,
+    },
+    ToggleBookmark,
+    OpenHistory,
+    OpenBookmarks,
+    ClearHistory,
+    RemoveBookmark(String),
     ToggleFullscreen,
     DragWindow,
     MinimizeWindow,
@@ -406,6 +446,7 @@ impl AppCore {
             let tab = &mut browser.tabs[index];
             tab.last_active = now;
             let has_page = tab.url.is_some();
+            let has_webview = tab.webview.is_some();
             let reload = if tab.is_unloaded() { tab.url.clone() } else { None };
             browser.address = tab
                 .url
@@ -413,7 +454,7 @@ impl AppCore {
                 .map(display_url)
                 .unwrap_or_default();
             if has_page {
-                browser.webview_focused = reload.is_none();
+                browser.webview_focused = reload.is_none() && has_webview;
                 browser.focus_start_search = false;
             } else {
                 browser.webview_focused = false;
@@ -464,6 +505,7 @@ impl AppCore {
             let active_tab = &mut browser.tabs[active_index];
             active_tab.last_active = Instant::now();
             let has_page = active_tab.url.is_some();
+            let has_webview = active_tab.webview.is_some();
             let reload = if active_tab.is_unloaded() { active_tab.url.clone() } else { None };
             let address = active_tab
                 .url
@@ -474,7 +516,7 @@ impl AppCore {
             browser.address_editing = false;
             browser.focus_address_requested = false;
             if has_page {
-                browser.webview_focused = reload.is_none();
+                browser.webview_focused = reload.is_none() && has_webview;
                 browser.focus_start_search = false;
             } else {
                 browser.webview_focused = false;
@@ -673,15 +715,20 @@ impl AppCore {
                 let id = browser.next_id;
                 browser.next_id += 1;
                 let mut tab = Tab::new(id);
+                if url.scheme() == "waterwolf" {
+                    tab.title = Self::internal_page_title(&url).to_owned();
+                    tab.unloaded = false;
+                } else {
+                    tab.title = title;
+                    tab.unloaded = true;
+                }
                 tab.url = Some(url);
-                tab.title = title;
-                tab.unloaded = true;
                 tab.load_status = LoadStatus::Complete;
                 browser.tabs.push(tab);
             }
             let active = session.active.min(browser.tabs.len() - 1);
             browser.active = active;
-            browser.webview_focused = true;
+            browser.webview_focused = !browser.tabs[active].is_internal();
             browser.focus_start_search = false;
             browser.address = browser.tabs[active]
                 .url
@@ -838,6 +885,10 @@ impl AppCore {
     }
 
     pub fn create_webview_for_tab(self: &Rc<Self>, index: usize, url: Url) {
+        if url.scheme() == "waterwolf" {
+            self.open_internal_page(index, url);
+            return;
+        }
         let saved_zoom = self
             .browser
             .borrow()
@@ -907,6 +958,10 @@ impl AppCore {
     }
 
     pub fn navigate_index(self: &Rc<Self>, index: usize, url: Url) {
+        if url.scheme() == "waterwolf" {
+            self.open_internal_page(index, url);
+            return;
+        }
         let existing = {
             let browser = self.browser.borrow();
             browser.tabs.get(index).and_then(|tab| tab.webview.clone())
@@ -930,6 +985,159 @@ impl AppCore {
         } else {
             self.create_webview_for_tab(index, url);
         }
+    }
+
+    fn internal_page_title(url: &Url) -> &'static str {
+        match url.host_str() {
+            Some("history") => "История",
+            Some("bookmarks") => "Закладки",
+            _ => "Waterwolf",
+        }
+    }
+
+    /// Turn a tab into a built-in page (`waterwolf://history`,
+    /// `waterwolf://bookmarks`): drop its WebView, the shell draws the content.
+    fn open_internal_page(self: &Rc<Self>, index: usize, url: Url) {
+        let mut browser = self.browser.borrow_mut();
+        if let Some(tab) = browser.tabs.get_mut(index) {
+            tab.webview = None;
+            tab.offscreen = None;
+            tab.unloaded = false;
+            tab.shown = false;
+            tab.url = Some(url.clone());
+            tab.title = Self::internal_page_title(&url).to_owned();
+            tab.load_status = LoadStatus::Complete;
+            tab.can_go_back = false;
+            tab.can_go_forward = false;
+            tab.favicon = None;
+            tab.favicon_dirty = false;
+            tab.status_text = None;
+            tab.animating = false;
+        }
+        if browser.active == index {
+            browser.address = display_url(&url);
+            browser.address_editing = false;
+            browser.focus_address_requested = false;
+            browser.webview_focused = false;
+            browser.focus_start_search = false;
+            browser.newtab_query.clear();
+            browser.find_open = false;
+            browser.find_query.clear();
+            browser.find_counter.clear();
+            browser.find_sent_query.clear();
+        }
+        browser.menu_open = false;
+        browser.session_dirty = true;
+        drop(browser);
+        self.sync_tabs();
+        self.update_window_title();
+        self.window.request_redraw();
+    }
+
+    fn open_internal(self: &Rc<Self>, page: &str) {
+        let Ok(url) = Url::parse(&format!("waterwolf://{page}")) else {
+            return;
+        };
+        let index = self.browser.borrow().active;
+        self.navigate_index(index, url);
+    }
+
+    // ── Find in page ──────────────────────────────────────────────────────
+
+    fn open_find(self: &Rc<Self>) {
+        let has_page = self
+            .browser
+            .borrow()
+            .active_tab()
+            .is_some_and(|tab| tab.webview.is_some());
+        if !has_page {
+            return;
+        }
+        {
+            let mut browser = self.browser.borrow_mut();
+            browser.find_open = true;
+            browser.find_focus_requested = true;
+            browser.webview_focused = false;
+            browser.address_editing = false;
+            browser.menu_open = false;
+        }
+        self.sync_tabs();
+        self.window.request_redraw();
+    }
+
+    fn close_find(self: &Rc<Self>) {
+        let was_open = self.browser.borrow().find_open;
+        if !was_open {
+            return;
+        }
+        {
+            let mut browser = self.browser.borrow_mut();
+            browser.find_open = false;
+            browser.find_query.clear();
+            browser.find_counter.clear();
+            browser.find_sent_query.clear();
+            browser.webview_focused = true;
+            browser.surrender_focus = true;
+        }
+        if let Some(webview) = self.active_webview() {
+            webview.evaluate_javascript("window.__wwClearFind && window.__wwClearFind()", |_| {});
+        }
+        self.sync_tabs();
+        self.window.request_redraw();
+    }
+
+    fn run_find(self: &Rc<Self>, query: &str, dir: i32) {
+        {
+            let mut browser = self.browser.borrow_mut();
+            if !browser.find_open {
+                return;
+            }
+            browser.find_sent_query = query.to_owned();
+        }
+        let Some(webview) = self.active_webview() else {
+            return;
+        };
+        let Ok(quoted) = serde_json::to_string(query) else {
+            return;
+        };
+        let script = format!(
+            "window.__wwFind ? window.__wwFind({quoted}, {dir}) : '0/0'"
+        );
+        let core = Rc::downgrade(self);
+        webview.evaluate_javascript(script, move |result| {
+            let counter = match result {
+                Ok(servo::JSValue::String(text)) => text,
+                _ => "0/0".to_owned(),
+            };
+            if let Some(core) = core.upgrade() {
+                let mut browser = core.browser.borrow_mut();
+                if browser.find_open {
+                    browser.find_counter = counter;
+                }
+                drop(browser);
+                core.window.request_redraw();
+            }
+        });
+    }
+
+    // ── Bookmarks ─────────────────────────────────────────────────────────
+
+    fn toggle_bookmark(self: &Rc<Self>) {
+        let (url, title) = {
+            let browser = self.browser.borrow();
+            let Some(tab) = browser.active_tab() else {
+                return;
+            };
+            let Some(url) = tab.url.as_ref() else {
+                return;
+            };
+            if !(url.scheme() == "http" || url.scheme() == "https") {
+                return;
+            }
+            (url.to_string(), tab.display_title())
+        };
+        self.browser.borrow_mut().store.toggle_bookmark(&url, &title);
+        self.window.request_redraw();
     }
 
     pub fn go_back(self: &Rc<Self>) {
@@ -1158,6 +1366,20 @@ impl AppCore {
             Action::ZoomIn => self.zoom(Some(ZOOM_STEP)),
             Action::ZoomOut => self.zoom(Some(1.0 / ZOOM_STEP)),
             Action::ZoomReset => self.zoom(None),
+            Action::FindOpen => self.open_find(),
+            Action::FindClose => self.close_find(),
+            Action::Find { query, dir } => self.run_find(&query, dir),
+            Action::ToggleBookmark => self.toggle_bookmark(),
+            Action::OpenHistory => self.open_internal("history"),
+            Action::OpenBookmarks => self.open_internal("bookmarks"),
+            Action::ClearHistory => {
+                self.browser.borrow_mut().store.clear_history();
+                self.window.request_redraw();
+            },
+            Action::RemoveBookmark(url) => {
+                self.browser.borrow_mut().store.remove_bookmark(&url);
+                self.window.request_redraw();
+            },
             Action::ToggleFullscreen
             | Action::DragWindow
             | Action::MinimizeWindow
@@ -1194,8 +1416,12 @@ impl AppCore {
         {
             let mut browser = self.browser.borrow_mut();
             if let Some(index) = browser.tab_index_by_webview(webview_id) {
-                browser.tabs[index].title = title.unwrap_or_default();
+                let title = title.unwrap_or_default();
+                browser.tabs[index].title = title.clone();
                 browser.session_dirty = true;
+                if let Some(url) = browser.tabs[index].url.as_ref().map(|url| url.to_string()) {
+                    browser.store.update_title(&url, &title);
+                }
             }
         }
         self.update_window_title();
@@ -1206,6 +1432,23 @@ impl AppCore {
         let mut browser = self.browser.borrow_mut();
         if let Some(index) = browser.tab_index_by_webview(webview_id) {
             browser.tabs[index].load_status = status;
+            if browser.active == index && matches!(status, LoadStatus::Started) && browser.find_open {
+                browser.find_open = false;
+                browser.find_query.clear();
+                browser.find_counter.clear();
+                browser.find_sent_query.clear();
+                browser.webview_focused = true;
+            }
+            if matches!(status, LoadStatus::Complete) {
+                let tab = &browser.tabs[index];
+                if let Some(url) = tab.url.as_ref() {
+                    let url = url.to_string();
+                    let title = tab.title.clone();
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        browser.store.record_visit(&url, &title);
+                    }
+                }
+            }
         }
         drop(browser);
         self.window.request_redraw();
@@ -1362,10 +1605,12 @@ impl AppCore {
                 browser.controls.select = None;
                 browser.controls.context_menu = Some(menu);
             },
-            // Tooltips, file and colour pickers are not shown yet; dropping the
-            // control resolves it the "cancel" way.
+            EmbedderControl::FilePicker(picker) => {
+                browser.controls.file_picker = Some(picker);
+            },
+            // Tooltips, colour pickers and IME requests are not shown yet;
+            // dropping the control resolves it the "cancel" way.
             EmbedderControl::Tooltip(_)
-            | EmbedderControl::FilePicker(_)
             | EmbedderControl::ColorPicker(_)
             | EmbedderControl::InputMethod(_) => {},
         }
@@ -1573,7 +1818,7 @@ pub fn normalize_url(input: &str) -> Option<Url> {
     if let Ok(url) = Url::parse(text) {
         match url.scheme() {
             "http" | "https" | "file" | "about" | "data" | "servo" | "view-source" | "blob"
-            | "ftp" | "ws" | "wss" => return Some(url),
+            | "ftp" | "ws" | "wss" | "waterwolf" => return Some(url),
             _ => {},
         }
     }

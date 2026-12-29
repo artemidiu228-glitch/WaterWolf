@@ -12,7 +12,9 @@
   - сессия сохраняется в `%LOCALAPPDATA%\Waterwolf\session.json`: при запуске без URL вкладки прошлого раза восстанавливаются (активная загружается сразу, остальные — выгруженными, с заголовками, и подгружаются при выборе);
   - панель навигации: назад / вперёд / обновить-стоп / домой, омнибокс (URL или поиск DuckDuckGo, Ctrl+L, Alt+D; процент-кодировка не-ASCII в адресе показывается читаемо — `…/wiki/Заглавная_страница`), кнопка-волк с меню;
   - стартовая страница в стиле Waterwolf: логотип, поиск, быстрые ссылки с настоящими favicon сайтов (загружаются по HTTP и кэшируются в `%LOCALAPPDATA%\Waterwolf\favicons`, пока иконки нет — цветной кружок с буквой) и еле заметные обои — картина «Одинокий волк» Альфреда Вереуш-Ковальского (public domain, `assets/wallpaper/wolves.jpg`): декодируется в фоновом потоке и рисуется под контентом с прозрачностью ~18% и плавным растворением к верху и низу;
-  - страницы: контекстное меню (вырезать / копировать / вставить / выделить всё, назад / вперёд / обновить, у ссылки — «Открыть в новой вкладке» и «Копировать ссылку»), элементы форм — выпадающий список `<select>`, диалоги `alert` / `confirm` / `prompt`, ввод текста в поля (включая Unicode-ввод), ссылки `target=_blank` открываются в новой вкладке;
+  - страницы: контекстное меню (вырезать / копировать / вставить / выделить всё, назад / вперёд / обновить, у ссылки — «Открыть в новой вкладке» и «Копировать ссылку»), элементы форм — выпадающий список `<select>`, диалоги `alert` / `confirm` / `prompt`, выбор файла `<input type=file>` (нативный диалог Windows, мультивыбор и фильтры `accept`), ввод текста в поля (включая Unicode-ввод), ссылки `target=_blank` открываются в новой вкладке;
+  - поиск по странице **Ctrl+F**: панелька с полем, счётчиком «N из M», кнопками ↑/↓/×; Enter — следующее совпадение, Shift+Enter — предыдущее, Esc — закрыть; совпадение выделяется и прокручивается в центр экрана;
+  - история и закладки: `%LOCALAPPDATA%\Waterwolf\history.json` и `bookmarks.json`; звёздочка в омнибоксе (Ctrl+D) добавляет/убирает закладку; подсказки в омнибоксе при вводе (★ закладки, часики история; ↑/↓ выбирают, Enter открывает, Esc закрывает список); встроенные страницы `waterwolf://history` (Ctrl+H, с кнопкой «Очистить историю») и `waterwolf://bookmarks` (Ctrl+Shift+O, с удалением закладок), пункты в меню-волке;
   - в Servo включены CSS/DOM-возможности, выключенные в 0.9 по умолчанию: `:has()`, `:nth-child(… of …)`, `text-overflow`, `appearance`, `word-break: break-word`, `masking`, `overscroll-behavior`, `scrollbar-styling`/`scrollbar-gutter`, `text-wrap: balance/pretty`, `hyphens`, `text-underline-position`, `text-emphasis`, `shape-outside`, `resize`, `zoom`, `column-rule`, `subgrid`, `@scope`, style queries, `scroll-behavior`, SVG-свойства, `text-box`, `white-space-collapse: preserve-spaces`; DOM: `execCommand`, `FontFace`, IndexedDB, IntersectionObserver, Web Animations, WebGL2, StorageManager, Permissions и др.;
   - статусная строка ссылки, индикатор загрузки, масштаб страницы (Ctrl+±/0), полный экран (F11), «О Waterwolf»;
   - тёмная тема «сталь + ледяной синий» из логотипа, встроенные шрифты **Golos Text** (интерфейс) + **Unbounded** (надпись Waterwolf); варианты пар — в `docs/fonts-preview.html`.
@@ -57,8 +59,10 @@ crates/waterwolf-app/            приложение (бинарь waterwolf)
   src/input.rs                 курсоры winit ↔ Servo
   src/keyutils.rs              трансляция клавиш (адаптировано из servoshell, MPL-2.0)
   src/controls.rs              элементы форм страницы: <select>, alert/confirm/prompt, контекстное меню
-  src/compat.rs                user scripts совместимости (заглушка недостающих методов Web Animations для React-сайтов вроде GitHub)
+  src/compat.rs                user scripts совместимости (заглушка Web Animations для React-сайтов вроде GitHub) и поиск по странице (__wwFind)
   src/favicons.rs              быстрые ссылки, загрузка/кэш favicon и обои стартовой страницы
+  src/store.rs                 история и закладки (JSON в профиле), подсказки для омнибокса
+  src/filedialog.rs            нативный диалог выбора файла (Win32 GetOpenFileNameW)
 benchmarks/                    замеры Firefox и Servo
 tools/                         скрипты замеров/скриншотов/перемещения окна
 logo/                          логотип и иконки
@@ -69,9 +73,9 @@ PLAN.md                        план развития
 ## Дальше (этап 1)
 
 - [x] выгрузка фоновых вкладок (главный рычаг по RAM при 10+ вкладках), перетаскивание вкладок, меню вкладки, Ctrl+Shift+T, восстановление сессии при запуске;
-- [ ] закладки, история, загрузки, поиск по странице;
+- [x] поиск по странице (Ctrl+F), история и закладки с подсказками в омнибоксе (`waterwolf://history`, `waterwolf://bookmarks`); загрузки — пока нет (в Servo 0.9 нет embedder-API загрузок);
 - [ ] настройки (тема, поисковик, домашняя страница), страница `waterwolf://settings`;
-- [x] контекстное меню страницы, диалоги (`<select>`, alert/confirm/prompt) через `show_embedder_control`; выбор файла и запрос полноэкранного режима от страницы — пока нет;
+- [x] контекстное меню страницы, диалоги (`<select>`, alert/confirm/prompt), выбор файла (`<input type=file>`) через `show_embedder_control`; запрос полноэкранного режима от страницы и выбор цвета — пока нет;
 - [x] LTO-сборка (`lto = "thin"`, `codegen-units = 1`, `strip = true` в `[profile.release]`);
 - [ ] сборка с GStreamer (видео/аудио) и замеры против Firefox.
 

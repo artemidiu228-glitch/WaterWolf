@@ -46,6 +46,7 @@ log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "ico", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
 
 # Maximum-speed release build: thin LTO across all crates, a single codegen
 # unit per crate, stripped symbols (smaller binary, faster cold load).

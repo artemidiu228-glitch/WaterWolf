@@ -9,8 +9,10 @@ mod compat;
 mod controls;
 mod engine;
 mod favicons;
+mod filedialog;
 mod input;
 mod keyutils;
+mod store;
 mod theme;
 mod ui;
 

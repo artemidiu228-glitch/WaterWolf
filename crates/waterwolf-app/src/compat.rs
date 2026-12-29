@@ -65,6 +65,102 @@ const WEB_ANIMATIONS_SHIM: &str = r#"(function () {
   }
 })();"#;
 
+/// In-page find: `__wwFind(query, dir)` highlights the current match with a
+/// DOM selection, scrolls it into view and returns `"index/total"` (or
+/// `"0/0"`). `__wwClearFind()` clears the selection.
+const FIND_SCRIPT: &str = r#"(function () {
+  var state = { query: '', matches: [], index: 0 };
+  function collect() {
+    var root = document.body || document.documentElement;
+    if (!root) return [];
+    var nodes = [];
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        var parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        var tag = parent.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (!node.nodeValue) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    var node;
+    while ((node = walker.nextNode())) nodes.push(node);
+    return nodes;
+  }
+  function build(query) {
+    state.query = query;
+    state.matches = [];
+    state.index = 0;
+    var needle = query.toLowerCase();
+    if (!needle) return;
+    var nodes = collect();
+    for (var i = 0; i < nodes.length; i++) {
+      var text = nodes[i].nodeValue;
+      var lower = text.toLowerCase();
+      if (lower.length !== text.length) continue;
+      var pos = lower.indexOf(needle);
+      while (pos !== -1) {
+        state.matches.push({ node: nodes[i], start: pos, end: pos + needle.length });
+        pos = lower.indexOf(needle, pos + needle.length);
+      }
+    }
+  }
+  function highlight() {
+    var match = state.matches[state.index];
+    if (!match) return;
+    try {
+      var range = document.createRange();
+      range.setStart(match.node, match.start);
+      range.setEnd(match.node, match.end);
+      var selection = window.getSelection();
+      if (selection) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      var rect = range.getBoundingClientRect();
+      if (rect && (rect.top < 0 || rect.bottom > window.innerHeight)) {
+        window.scrollBy(0, rect.top - window.innerHeight / 2);
+      }
+    } catch (e) {}
+  }
+  window.__wwFind = function (query, dir) {
+    query = String(query === undefined || query === null ? '' : query);
+    if (!query) {
+      state.query = '';
+      state.matches = [];
+      state.index = 0;
+      return '0/0';
+    }
+    var fresh = query !== state.query;
+    if (fresh) build(query);
+    var total = state.matches.length;
+    if (!total) return '0/0';
+    if (fresh) {
+      state.index = dir < 0 ? total - 1 : 0;
+    } else if (dir !== 0) {
+      state.index = (state.index + (dir > 0 ? 1 : -1) + total) % total;
+    }
+    highlight();
+    return (state.index + 1) + '/' + total;
+  };
+  window.__wwClearFind = function () {
+    state.query = '';
+    state.matches = [];
+    state.index = 0;
+    try {
+      var selection = window.getSelection();
+      if (selection) selection.removeAllRanges();
+    } catch (e) {}
+    return '';
+  };
+})();"#;
+
 pub fn user_scripts() -> Vec<UserScript> {
-    vec![UserScript::new(WEB_ANIMATIONS_SHIM.to_owned(), None)]
+    vec![
+        UserScript::new(WEB_ANIMATIONS_SHIM.to_owned(), None),
+        UserScript::new(FIND_SCRIPT.to_owned(), None),
+    ]
 }

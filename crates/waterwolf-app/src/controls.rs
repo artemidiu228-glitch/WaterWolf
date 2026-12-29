@@ -1,7 +1,7 @@
 //! Embedder controls requested by page content: `<select>` dropdowns,
 //! `alert`/`confirm`/`prompt` dialogs and the page context menu.
 
-use servo::{ContextMenu, EmbedderControlId, SelectElement, SimpleDialog};
+use servo::{ContextMenu, EmbedderControlId, FilePicker, SelectElement, SimpleDialog};
 
 pub struct DialogState {
     pub id: EmbedderControlId,
@@ -17,6 +17,8 @@ pub struct Controls {
     pub select_multi: Vec<usize>,
     pub dialog: Option<DialogState>,
     pub context_menu: Option<ContextMenu>,
+    /// Pending `<input type=file>` request; handled with the native dialog.
+    pub file_picker: Option<FilePicker>,
     /// Screen-space (egui points) rectangle of the open popup; clicks inside it
     /// belong to egui, clicks outside dismiss the popup.
     pub rect: egui::Rect,
@@ -31,6 +33,7 @@ impl Default for Controls {
             select_multi: Vec::new(),
             dialog: None,
             context_menu: None,
+            file_picker: None,
             rect: egui::Rect::NOTHING,
             sync_focus: false,
         }

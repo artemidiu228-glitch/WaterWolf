@@ -439,6 +439,27 @@ impl ApplicationHandler<UserEvent> for App {
         if session_dirty {
             core.save_session();
         }
+        core.browser.borrow_mut().store.save_if_dirty();
+        let picker = core.browser.borrow_mut().controls.file_picker.take();
+        if let Some(mut picker) = picker {
+            let filters: Vec<String> = picker
+                .filter_patterns()
+                .iter()
+                .map(|pattern| pattern.0.clone())
+                .collect();
+            let multiple = picker.allow_select_multiple();
+            let directory = picker.select_directory();
+            let paths =
+                crate::filedialog::pick_files(&core.window, &filters, multiple, directory);
+            match paths {
+                Some(paths) if !paths.is_empty() => {
+                    picker.select(&paths);
+                    picker.submit();
+                },
+                _ => picker.dismiss(),
+            }
+            core.window.request_redraw();
+        }
         let sync_focus = {
             let mut browser = core.browser.borrow_mut();
             std::mem::replace(&mut browser.controls.sync_focus, false)
@@ -565,10 +586,19 @@ fn handle_input(event_loop: &ActiveEventLoop, running: &mut Running, event: Wind
                         core.window.request_redraw();
                         return;
                     }
-                    let (menu_open, tab_menu_open, about_open) = {
+                    let (menu_open, tab_menu_open, about_open, find_open) = {
                         let browser = core.browser.borrow();
-                        (browser.menu_open, browser.tab_menu.is_some(), browser.about_open)
+                        (
+                            browser.menu_open,
+                            browser.tab_menu.is_some(),
+                            browser.about_open,
+                            browser.find_open,
+                        )
                     };
+                    if find_open {
+                        core.perform(Action::FindClose);
+                        return;
+                    }
                     if menu_open || tab_menu_open {
                         core.perform(Action::CloseMenu);
                         return;
@@ -668,6 +698,10 @@ fn global_shortcut(key_event: &KeyEvent, modifiers: ModifiersState) -> Option<Ac
             KeyCode::KeyT if shift => return Some(Action::RestoreClosedTab),
             KeyCode::KeyT => return Some(Action::NewTab),
             KeyCode::KeyW => return Some(Action::CloseActiveTab),
+            KeyCode::KeyF => return Some(Action::FindOpen),
+            KeyCode::KeyD => return Some(Action::ToggleBookmark),
+            KeyCode::KeyH => return Some(Action::OpenHistory),
+            KeyCode::KeyO if shift => return Some(Action::OpenBookmarks),
             KeyCode::KeyL => return Some(Action::FocusAddressBar),
             KeyCode::KeyR => return Some(Action::Reload),
             KeyCode::KeyQ => return Some(Action::Quit),

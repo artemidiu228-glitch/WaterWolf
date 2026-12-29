@@ -1,0 +1,161 @@
+//! Native Windows "open file" dialog for `<input type=file>` requests from
+//! page content (`comdlg32!GetOpenFileNameW`), so the browser needs no extra
+//! dialog crate.
+
+use std::path::PathBuf;
+
+use winit::window::Window;
+
+#[cfg(target_os = "windows")]
+pub fn pick_files(
+    window: &Window,
+    filters: &[String],
+    multiple: bool,
+    directory: bool,
+) -> Option<Vec<PathBuf>> {
+    use std::ffi::c_void;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    if directory {
+        return None;
+    }
+
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: u32,
+        hwnd_owner: *mut c_void,
+        h_instance: *mut c_void,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: *const c_void,
+        lp_template_name: *const u16,
+        pv_reserved: *mut c_void,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+
+    #[link(name = "comdlg32")]
+    unsafe extern "system" {
+        fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let mut patterns: Vec<String> = Vec::new();
+    for filter in filters {
+        let pattern = filter.trim().trim_start_matches('.').to_owned();
+        if pattern.is_empty() {
+            continue;
+        }
+        let pattern = if pattern.contains('*') {
+            pattern
+        } else {
+            format!("*.{pattern}")
+        };
+        if !patterns.contains(&pattern) {
+            patterns.push(pattern);
+        }
+    }
+    let mut filter: Vec<u16> = Vec::new();
+    if !patterns.is_empty() {
+        filter.extend(wide("Поддерживаемые типы"));
+        filter.extend(wide(&patterns.join(";")));
+    }
+    filter.extend(wide("Все файлы (*.*)"));
+    filter.extend(wide("*.*"));
+    filter.push(0);
+
+    let mut buffer = vec![0u16; 65536];
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: match window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as *mut c_void,
+            _ => std::ptr::null_mut(),
+        },
+        h_instance: std::ptr::null_mut(),
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: buffer.as_mut_ptr(),
+        n_max_file: buffer.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: std::ptr::null(),
+        flags: 0x0008_0000 // OFN_EXPLORER
+            | 0x0000_1000 // OFN_FILEMUSTEXIST
+            | 0x0000_0800 // OFN_PATHMUSTEXIST
+            | 0x0000_0008 // OFN_NOCHANGEDIR
+            | 0x0000_0004 // OFN_HIDEREADONLY
+            | if multiple { 0x0000_0200 } else { 0 }, // OFN_ALLOWMULTISELECT
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+
+    let first_end = buffer.iter().position(|&unit| unit == 0)?;
+    let first = String::from_utf16_lossy(&buffer[..first_end]);
+    if first.is_empty() {
+        return None;
+    }
+    let rest = &buffer[first_end + 1..];
+    if rest.first().copied().unwrap_or(0) == 0 {
+        return Some(vec![PathBuf::from(first)]);
+    }
+    let mut paths = Vec::new();
+    let mut index = 0;
+    while index < rest.len() {
+        let Some(offset) = rest[index..].iter().position(|&unit| unit == 0) else {
+            break;
+        };
+        let end = index + offset;
+        if end == index {
+            break;
+        }
+        let name = String::from_utf16_lossy(&rest[index..end]);
+        paths.push(PathBuf::from(&first).join(name));
+        index = end + 1;
+    }
+    if paths.is_empty() {
+        Some(vec![PathBuf::from(first)])
+    } else {
+        Some(paths)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_files(
+    _window: &Window,
+    _filters: &[String],
+    _multiple: bool,
+    _directory: bool,
+) -> Option<Vec<PathBuf>> {
+    None
+}
