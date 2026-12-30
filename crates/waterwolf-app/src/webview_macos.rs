@@ -155,8 +155,6 @@ impl Page {
 
         let q_title = queue.clone();
         let ctx_title = ctx.clone();
-        let q_url = queue.clone();
-        let ctx_url = ctx.clone();
         let q_load = queue.clone();
         let ctx_load = ctx.clone();
         let q_new = queue.clone();
@@ -183,10 +181,7 @@ impl Page {
             .with_document_title_changed_handler(move |title| {
                 push(&q_title, WebEvent::Title(tab_id, title), &ctx_title);
             })
-            .with_navigation_handler(move |uri| {
-                push(&q_url, WebEvent::Url(tab_id, uri), &ctx_url);
-                true
-            })
+            .with_navigation_handler(|_uri| true)
             .with_on_page_load_handler(move |event, uri| match event {
                 PageLoadEvent::Started => {
                     push(&q_load, WebEvent::LoadStarted(tab_id, uri), &ctx_load);
@@ -381,6 +376,9 @@ impl Page {
 
     pub fn clear_browsing_data_sync(&self) {
         let _ = self.webview.clear_all_browsing_data();
+        let run_loop = objc2_foundation::NSRunLoop::currentRunLoop();
+        let limit = objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.4);
+        run_loop.runUntilDate(&limit);
     }
 
     pub fn fetch_favicon(&self, queue: WebQueue, ctx: egui::Context) {

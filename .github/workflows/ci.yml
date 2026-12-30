@@ -10,26 +10,8 @@ env:
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Unit tests
-        run: cargo test --workspace
-      - name: Release build
-        run: cargo build --release
-      - name: Upload portable artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: waterwolf-windows-portable
-          path: |
-            target/release/waterwolf.exe
-          if-no-files-found: error
-
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     env:
       CARGO_TARGET_DIR: target
       WATERWOLF_UNIVERSAL: "1"
@@ -48,4 +30,22 @@ jobs:
         with:
           name: waterwolf-macos-universal
           path: dist/Waterwolf-*-macos-*.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cargo test --workspace
+      - name: Release build
+        run: cargo build --release
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: waterwolf-windows-portable
+          path: |
+            target/release/waterwolf.exe
           if-no-files-found: error

@@ -1387,7 +1387,7 @@ impl AppCore {
             let browser = self.browser.borrow();
             (
                 browser.settings.update_check_enabled,
-                browser.settings.adblock_enabled,
+                cfg!(target_os = "windows") && browser.settings.adblock_enabled,
                 browser.update_checking,
                 browser.filter_checking,
             )
@@ -3397,7 +3397,19 @@ impl AppCore {
                 total
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            let output = std::process::Command::new("/bin/ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .ok();
+            output
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+                .and_then(|text| text.trim().parse::<u64>().ok())
+                .map(|kb| kb * 1024)
+                .unwrap_or(0)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             0
         }
@@ -3526,11 +3538,17 @@ impl AppCore {
         }
         #[cfg(not(target_os = "windows"))]
         {
+            let own = Self::memory_usage_bytes();
             MemoryReport {
-                own: Self::memory_usage_bytes(),
-                total: Self::memory_usage_bytes(),
+                own,
+                total: own,
                 webview_total: 0,
-                processes: Vec::new(),
+                processes: vec![MemoryProcess {
+                    pid: std::process::id(),
+                    name: "waterwolf".to_owned(),
+                    working_set: own,
+                    is_self: true,
+                }],
             }
         }
     }

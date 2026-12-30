@@ -32,10 +32,12 @@ ICONSET="$DIST/waterwolf.iconset"
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET"
 if [ -f logo/png/waterwolf-256.png ]; then
-  for size in 16 32 128 256; do
+  for size in 16 32 128 256 512; do
     sips -z "$size" "$size" logo/png/waterwolf-256.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null 2>&1 || true
     double=$((size * 2))
-    sips -z "$double" "$double" logo/png/waterwolf-256.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null 2>&1 || true
+    if [ "$double" -le 1024 ]; then
+      sips -z "$double" "$double" logo/png/waterwolf-256.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null 2>&1 || true
+    fi
   done
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/waterwolf.icns" >/dev/null 2>&1 || true
 fi

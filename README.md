@@ -61,7 +61,7 @@
 
 **Windows:** скачай установщик `Waterwolf-Setup-0.7.0.exe` из раздела Releases на GitHub и запусти его — установка идёт для текущего пользователя без прав администратора в `%LOCALAPPDATA%\Programs\Waterwolf`, создаются ярлыки на рабочем столе и в меню «Пуск», установщик можно удалить через «Приложения и возможности». Профиль (`%LOCALAPPDATA%\Waterwolf`) при удалении не стирается. Для запуска без установки рядом с `waterwolf.exe` нужны `msvcp140.dll`, `vcruntime140.dll` и `vcruntime140_1.dll` (есть в установщике).
 
-**macOS:** скачай `Waterwolf-0.7.0-macos-universal.zip` из раздела Releases, распакуй и перетащи `Waterwolf.app` в «Программы». Сборка универсальная (Apple Silicon + Intel), собрана в GitHub Actions на macOS 14 и подписана ad-hoc; при первом запуске может понадобиться правый клик → «Открыть» (или `xattr -dr com.apple.quarantine /Applications/Waterwolf.app`). Профиль: `~/Library/Application Support/Waterwolf`.
+**macOS:** скачай `Waterwolf-0.7.0-macos-universal.zip` из раздела Releases, распакуй и перетащи `Waterwolf.app` в «Программы». Сборка универсальная (Apple Silicon + Intel), собрана в GitHub Actions на macOS-раннере и подписана ad-hoc; при первом запуске может понадобиться правый клик → «Открыть» (или `xattr -dr com.apple.quarantine /Applications/Waterwolf.app`). Профиль: `~/Library/Application Support/Waterwolf`.
 
 ## Сборка и запуск
 
