@@ -646,7 +646,11 @@ impl Page {
         let wrapped = format!(
             "(function(){{try{{var __v=({expression});return JSON.stringify(__v===undefined?null:__v);}}catch(e){{return JSON.stringify({{__wwError:String(e&&e.message?e.message:e)}});}}}})()"
         );
+        let slot = std::cell::RefCell::new(Some(callback));
         let handler = block2::RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            let Some(callback) = slot.borrow_mut().take() else {
+                return;
+            };
             if !error.is_null() {
                 callback(Err("ошибка JavaScript".to_owned()));
                 return;
