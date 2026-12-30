@@ -113,15 +113,29 @@ pub const PAGE_FONTS: [(&str, &str); 4] = [
     ("mono", "Моноширинная"),
 ];
 
-pub const PAGE_LANGUAGES: [(&str, &str); 7] = [
+pub const PAGE_LANGUAGES: [(&str, &str); 3] = [
     ("", "Системный"),
     ("ru-RU", "Русский"),
     ("en-US", "English (US)"),
-    ("en-GB", "English (UK)"),
-    ("de-DE", "Deutsch"),
-    ("fr-FR", "Français"),
-    ("es-ES", "Español"),
 ];
+
+pub fn normalize_spellcheck_languages(input: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for raw in input.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace()) {
+        let lower = raw.trim().to_ascii_lowercase();
+        let code = match lower.as_str() {
+            "ru-ru" | "ru" => Some("ru-RU"),
+            "en-us" | "en-gb" | "en" => Some("en-US"),
+            _ => None,
+        };
+        if let Some(code) = code {
+            if !out.contains(&code) {
+                out.push(code);
+            }
+        }
+    }
+    out.join(",")
+}
 
 pub const HISTORY_RETENTIONS: [u32; 5] = [0, 7, 30, 90, 365];
 
@@ -602,9 +616,10 @@ impl Settings {
         settings.remote_debugging_port = settings.remote_debugging_port.min(65535);
         settings.auto_lock_minutes = settings.auto_lock_minutes.min(240);
         settings.password_history_limit = settings.password_history_limit.min(20);
-        if !matches!(settings.translate_language.as_str(), "ru" | "en" | "de" | "fr" | "es" | "it" | "pt" | "zh" | "ja" | "tr" | "uk") {
+        if !matches!(settings.translate_language.as_str(), "ru" | "en") {
             settings.translate_language = default_translate_language();
         }
+        settings.spellcheck_languages = normalize_spellcheck_languages(&settings.spellcheck_languages);
         let schedule = settings.download_schedule_start.trim().to_owned();
         if !schedule.is_empty() {
             let valid = schedule.len() == 5
@@ -874,7 +889,7 @@ impl Settings {
     }
 
     pub fn set_spellcheck_languages(&mut self, langs: &str) {
-        self.spellcheck_languages = langs.trim().to_owned();
+        self.spellcheck_languages = normalize_spellcheck_languages(langs);
         self.save();
     }
 
@@ -1018,7 +1033,7 @@ impl Settings {
     }
 
     pub fn set_translate_language(&mut self, language: &str) {
-        self.translate_language = if matches!(language, "ru" | "en" | "de" | "fr" | "es" | "it" | "pt" | "zh" | "ja" | "tr" | "uk") {
+        self.translate_language = if matches!(language, "ru" | "en") {
             language.to_owned()
         } else {
             default_translate_language()
@@ -1168,5 +1183,23 @@ impl Settings {
         let text = template.replacen("%s", &encoded, 1);
         Url::parse(&text)
             .unwrap_or_else(|_| Url::parse("https://duckduckgo.com/").expect("valid fallback URL"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_only_russian_and_english_spellcheck_languages() {
+        assert_eq!(normalize_spellcheck_languages("ru-RU, de-DE, en-GB, fr, en-US"), "ru-RU,en-US");
+        assert_eq!(normalize_spellcheck_languages("de-DE, es-ES"), "");
+        assert_eq!(normalize_spellcheck_languages("en, ru, en-US"), "en-US,ru-RU");
+    }
+
+    #[test]
+    fn page_languages_are_limited_to_ru_and_en() {
+        let codes: Vec<&str> = PAGE_LANGUAGES.iter().map(|(code, _)| *code).collect();
+        assert_eq!(codes, vec!["", "ru-RU", "en-US"]);
     }
 }

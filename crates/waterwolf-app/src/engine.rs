@@ -321,6 +321,9 @@ pub struct Browser {
     pub webview_focused: bool,
     pub window_focused: bool,
     pub menu_open: bool,
+    pub menu_submenu: Option<String>,
+    pub tab_menu_submenu: Option<String>,
+    pub settings_tab: usize,
     pub about_open: bool,
     pub content_rect: egui::Rect,
     pub menu_rect: egui::Rect,
@@ -509,6 +512,9 @@ impl Browser {
             webview_focused: false,
             window_focused: true,
             menu_open: false,
+            menu_submenu: None,
+            tab_menu_submenu: None,
+            settings_tab: 0,
             about_open: false,
             content_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)),
             menu_rect: egui::Rect::NOTHING,
@@ -1206,6 +1212,10 @@ impl AppCore {
         #[cfg(target_os = "windows")]
         let _ = std::fs::remove_dir_all(profile_dir().join("WebView2-Private"));
         let mut browser = Browser::new(egui_ctx.clone());
+        if !crate::adblock::updated_list_is_current() && browser.settings.last_filter_update != 0 {
+            browser.settings.last_filter_update = 0;
+            browser.settings.save();
+        }
         crate::webview::sync_permission_store(&browser.permissions);
         crate::adblock::set_allowlist(browser.settings.adblock_allowlist.clone());
         crate::adblock::set_log_enabled(browser.settings.adblock_log_enabled);

@@ -43,7 +43,7 @@ mod webview;
 use std::process::ExitCode;
 
 /// User-visible Waterwolf version.
-pub const VERSION: &str = "0.9.0";
+pub const VERSION: &str = "0.9.1";
 
 fn main() -> ExitCode {
     match app::run() {

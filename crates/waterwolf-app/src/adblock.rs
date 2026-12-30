@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 const BLOCKED_DOMAINS: &str = include_str!("adblock_domains.txt");
+const FILTER_LIST_HEADER: &str = "# waterwolf-filter-v2";
 
 static BLOCKED_TOTAL: AtomicUsize = AtomicUsize::new(0);
 
@@ -261,17 +262,19 @@ pub fn reload_rules() {
     let custom_text = std::fs::read_to_string(custom_rules_path()).unwrap_or_default();
     let (domains, cosmetic, exceptions) = parse_custom_rules(&custom_text);
     let updated_text = std::fs::read_to_string(updated_domains_path()).unwrap_or_default();
-    let mut updated_domains: Vec<String> = updated_text
-        .lines()
-        .filter_map(normalize_domain)
-        .collect();
+    let mut updated_domains: Vec<String> = if has_filter_header(&updated_text) {
+        updated_text.lines().filter_map(normalize_domain).collect()
+    } else {
+        Vec::new()
+    };
     updated_domains.sort_unstable();
     updated_domains.dedup();
     let exceptions_text = std::fs::read_to_string(updated_exceptions_path()).unwrap_or_default();
-    let mut updated_exceptions: Vec<String> = exceptions_text
-        .lines()
-        .filter_map(normalize_domain)
-        .collect();
+    let mut updated_exceptions: Vec<String> = if has_filter_header(&exceptions_text) {
+        exceptions_text.lines().filter_map(normalize_domain).collect()
+    } else {
+        Vec::new()
+    };
     updated_exceptions.sort_unstable();
     updated_exceptions.dedup();
     if let Ok(mut rules) = rules_cell().write() {
@@ -411,6 +414,35 @@ pub fn cosmetic_rules_json() -> String {
     serde_json::to_string(&rules).unwrap_or_else(|_| "[]".to_owned())
 }
 
+fn has_filter_header(text: &str) -> bool {
+    text.lines().next().map(|line| line.trim() == FILTER_LIST_HEADER).unwrap_or(false)
+}
+
+pub fn updated_list_is_current() -> bool {
+    let Ok(text) = std::fs::read_to_string(updated_domains_path()) else {
+        return false;
+    };
+    has_filter_header(&text)
+}
+
+/// Only whole-domain rules are converted into the domain block list. Rules
+/// with a path, query, wildcard or options (for example
+/// `||youtube.com/api/stats/ads?` or `||googlevideo.com/videoplayback?$...`)
+/// must stay path-specific: stripping them to the host would block the entire
+/// site, including its video and API endpoints.
+fn pure_rule_domain(rest: &str) -> Option<String> {
+    let value = rest.strip_prefix("||").unwrap_or(rest).trim();
+    let value = value.strip_suffix('^').unwrap_or(value);
+    if value.is_empty()
+        || value.contains(|ch: char| {
+            matches!(ch, '/' | '?' | '*' | '$' | '=' | '|' | ',' | ':' | ' ' | '\t')
+        })
+    {
+        return None;
+    }
+    normalize_domain(value)
+}
+
 /// Parse EasyList/EasyPrivacy-style rules into sorted domain and exception lists.
 pub fn parse_filter_rules(text: &str, out: &mut Vec<String>, exceptions: &mut Vec<String>) {
     for raw in text.lines() {
@@ -423,21 +455,23 @@ pub fn parse_filter_rules(text: &str, out: &mut Vec<String>, exceptions: &mut Ve
             continue;
         }
         if let Some(rest) = line.strip_prefix("@@") {
-            if let Some(domain) = normalize_domain(rest) {
+            if let Some(domain) = pure_rule_domain(rest) {
                 exceptions.push(domain);
             }
             continue;
         }
         if line.starts_with("||") {
-            if let Some(domain) = normalize_domain(line) {
+            if let Some(domain) = pure_rule_domain(line) {
                 out.push(domain);
             }
         } else if line.starts_with("|http://") || line.starts_with("|https://") {
             let url = line.trim_start_matches('|');
             if let Ok(parsed) = url::Url::parse(url) {
-                if let Some(host) = parsed.host_str() {
-                    if let Some(domain) = normalize_domain(host) {
-                        out.push(domain);
+                if parsed.path() == "/" && parsed.query().is_none() && parsed.fragment().is_none() {
+                    if let Some(host) = parsed.host_str() {
+                        if let Some(domain) = normalize_domain(host) {
+                            out.push(domain);
+                        }
                     }
                 }
             }
@@ -478,12 +512,12 @@ pub fn update_filter_lists(extra: &[String]) -> Result<usize, String> {
     if domains.is_empty() {
         return Err("в загруженных списках не найдено доменов".to_owned());
     }
-    let body = domains.join("\n");
+    let body = format!("{FILTER_LIST_HEADER}\n{}\n", domains.join("\n"));
     let path = updated_domains_path();
     let tmp = path.with_extension("txt.tmp");
     std::fs::write(&tmp, body).map_err(|err| format!("не удалось записать список: {err}"))?;
     std::fs::rename(&tmp, &path).map_err(|err| format!("не удалось сохранить список: {err}"))?;
-    let exc_body = exceptions.join("\n");
+    let exc_body = format!("{FILTER_LIST_HEADER}\n{}\n", exceptions.join("\n"));
     let exc_path = updated_exceptions_path();
     let exc_tmp = exc_path.with_extension("txt.tmp");
     std::fs::write(&exc_tmp, exc_body).map_err(|err| format!("не удалось записать исключения: {err}"))?;
@@ -516,6 +550,34 @@ mod tests {
     }
 
     #[test]
+    fn skips_path_and_option_rules_when_building_domain_list() {
+        let mut domains = Vec::new();
+        let mut exceptions = Vec::new();
+        parse_filter_rules(
+            "||ads.example.com^\n\
+             ||youtube.com/api/stats/ads?\n\
+             ||googlevideo.com/videoplayback?$rewrite=blank,domain=example.com\n\
+             ||googleusercontent.com/tracker/\n\
+             ||tracker.example.org^$third-party\n\
+             |https://banner.example.net/ad.js\n\
+             |https://cdn.example.com/\n\
+             @@||good.example.com^\n\
+             @@||youtube.com/get_video_info?$xmlhttprequest\n",
+            &mut domains,
+            &mut exceptions,
+        );
+        assert!(domains.contains(&"ads.example.com".to_owned()));
+        assert!(domains.contains(&"cdn.example.com".to_owned()));
+        assert!(!domains.contains(&"youtube.com".to_owned()));
+        assert!(!domains.contains(&"googlevideo.com".to_owned()));
+        assert!(!domains.contains(&"googleusercontent.com".to_owned()));
+        assert!(!domains.contains(&"tracker.example.org".to_owned()));
+        assert!(!domains.contains(&"banner.example.net".to_owned()));
+        assert!(exceptions.contains(&"good.example.com".to_owned()));
+        assert!(!exceptions.contains(&"youtube.com".to_owned()));
+    }
+
+    #[test]
     fn blocks_first_party_ad_paths() {
         assert!(is_blocked_url("https://www.youtube.com/pagead/adview?ai=1"));
         assert!(is_blocked_url("https://www.youtube.com/api/stats/ads?ad=1"));
@@ -538,11 +600,12 @@ mod tests {
     fn parses_easylist_domains() {
         let mut out = Vec::new();
         parse_filter_domains(
-            "! title\n||ads.example.com^$third-party\n||tracker.example.org/pixel.js\n@@||good.example.com^\n/ads/123\n",
+            "! title\n||ads.example.com^\n||ads-options.example.com^$third-party\n||tracker.example.org/pixel.js\n@@||good.example.com^\n/ads/123\n",
             &mut out,
         );
         assert!(out.contains(&"ads.example.com".to_owned()));
-        assert!(out.contains(&"tracker.example.org".to_owned()));
+        assert!(!out.contains(&"ads-options.example.com".to_owned()));
+        assert!(!out.contains(&"tracker.example.org".to_owned()));
         assert!(!out.contains(&"good.example.com".to_owned()));
     }
 }

@@ -68,12 +68,12 @@ pub fn sync_languages(languages: &str) {
         .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
         .map(str::trim)
         .filter(|item| !item.is_empty())
-        .map(|item| {
+        .filter_map(|item| {
             let lower = item.to_ascii_lowercase();
             match lower.as_str() {
-                "ru-ru" | "ru" => "ru".to_owned(),
-                "en-us" | "en-gb" | "en" => "en-US".to_owned(),
-                other => other.to_owned(),
+                "ru-ru" | "ru" => Some("ru".to_owned()),
+                "en-us" | "en-gb" | "en" => Some("en-US".to_owned()),
+                _ => None,
             }
         })
         .collect();

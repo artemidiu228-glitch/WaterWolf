@@ -7,25 +7,12 @@ const ENDPOINT: &str = "https://clients5.google.com/translate_a/t";
 const FALLBACK_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 
 pub fn supported_language(code: &str) -> bool {
-    matches!(
-        code,
-        "ru" | "en" | "de" | "fr" | "es" | "it" | "pt" | "zh" | "ja" | "tr" | "uk"
-    )
+    matches!(code, "ru" | "en")
 }
 
 pub fn language_name(code: &str) -> &'static str {
     match code {
-        "ru" => "русский",
         "en" => "английский",
-        "de" => "немецкий",
-        "fr" => "французский",
-        "es" => "испанский",
-        "it" => "итальянский",
-        "pt" => "португальский",
-        "zh" => "китайский",
-        "ja" => "японский",
-        "tr" => "турецкий",
-        "uk" => "украинский",
         _ => "русский",
     }
 }
@@ -344,6 +331,16 @@ mod tests {
             parse_batch_response(raw.as_bytes(), 2).unwrap(),
             vec!["привет".to_owned(), "мир".to_owned()]
         );
+    }
+
+    #[test]
+    fn supports_only_russian_and_english() {
+        assert!(supported_language("ru"));
+        assert!(supported_language("en"));
+        assert!(!supported_language("de"));
+        assert!(!supported_language("uk"));
+        assert_eq!(language_name("en"), "английский");
+        assert_eq!(language_name("de"), "русский");
     }
 
     #[test]
