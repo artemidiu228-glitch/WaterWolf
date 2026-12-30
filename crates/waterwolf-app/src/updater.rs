@@ -14,12 +14,15 @@ pub struct UpdateInfo {
     pub url: String,
     pub installer_url: Option<String>,
     pub installer_name: Option<String>,
+    pub installer_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ReleaseAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -66,12 +69,64 @@ pub fn parse_release(raw: &str) -> Result<UpdateInfo, String> {
                 .iter()
                 .find(|asset| asset.name.to_ascii_lowercase().ends_with(".exe"))
         });
+    let sha256 = installer.and_then(|asset| {
+        asset.digest.as_deref().and_then(parse_digest)
+    });
     Ok(UpdateInfo {
         version,
         url: release.html_url,
         installer_url: installer.map(|asset| asset.browser_download_url.clone()),
         installer_name: installer.map(|asset| asset.name.clone()),
+        installer_sha256: sha256,
     })
+}
+
+fn parse_digest(digest: &str) -> Option<String> {
+    let value = digest.trim();
+    let hex = value
+        .strip_prefix("sha256:")
+        .or_else(|| value.strip_prefix("SHA256:"))
+        .unwrap_or(value)
+        .trim()
+        .to_ascii_lowercase();
+    if hex.len() == 64 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Some(hex)
+    } else {
+        None
+    }
+}
+
+pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).map_err(|err| format!("не удалось прочитать файл: {err}"))?;
+    let digest = Sha256::digest(&bytes);
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+pub fn verify_file(path: &std::path::Path, expected_sha256: &str) -> Result<(), String> {
+    let expected = parse_digest(expected_sha256)
+        .ok_or_else(|| "некорректная контрольная сумма обновления".to_owned())?;
+    let actual = sha256_file(path)?;
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "контрольная сумма установщика не совпадает (ожидалось {expected}, получено {actual})"
+        ))
+    }
+}
+
+/// Run the verified NSIS installer in silent mode. The caller should quit the
+/// browser right after this returns true.
+pub fn install_update(path: &std::path::Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("установщик не найден".to_owned());
+    }
+    std::process::Command::new(path)
+        .arg("/S")
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("не удалось запустить установщик: {err}"))
 }
 
 pub fn check_latest() -> Result<Option<UpdateInfo>, String> {
@@ -119,5 +174,17 @@ mod tests {
         assert_eq!(info.url, "https://github.com/example/release");
         assert_eq!(info.installer_url.as_deref(), Some("https://example/setup.exe"));
         assert_eq!(info.installer_name.as_deref(), Some("Waterwolf-Setup-0.8.0.exe"));
+        assert!(info.installer_sha256.is_none());
+    }
+
+    #[test]
+    fn parses_asset_digest() {
+        assert_eq!(
+            parse_digest("sha256:ABCDEF"),
+            None
+        );
+        let hex = "a".repeat(64);
+        assert_eq!(parse_digest(&format!("sha256:{hex}")), Some(hex.clone()));
+        assert_eq!(parse_digest(&hex), Some(hex));
     }
 }

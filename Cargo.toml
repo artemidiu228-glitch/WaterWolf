@@ -22,6 +22,7 @@ windows = { version = "0.62", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Accessibility",
     "Win32_UI_Shell",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Security_Cryptography",
@@ -39,6 +40,10 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
 rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+flate2 = "1"
+qrcode = { version = "0.15", default-features = false }
+base64 = "0.22"
 
 # Maximum-speed release build: thin LTO across all crates, a single codegen
 # unit per crate, stripped symbols (smaller binary, faster cold load).

@@ -49,6 +49,12 @@ fn browser_arguments(settings: &crate::settings::Settings) -> String {
                 }
             }
         },
+        "pac" => {
+            let pac = settings.proxy_pac_url.trim();
+            if !pac.is_empty() {
+                args.push(format!("--proxy-pac-url={pac}"));
+            }
+        },
         _ => {},
     }
     let dns = settings.secure_dns.trim();
@@ -71,9 +77,6 @@ fn browser_arguments(settings: &crate::settings::Settings) -> String {
     if settings.webrtc_protected {
         args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_owned());
     }
-    if settings.autoplay_blocked {
-        args.push("--autoplay-policy=document-user-activation-required".to_owned());
-    }
     if settings.remote_debugging_port > 0 {
         args.push(format!("--remote-debugging-port={}", settings.remote_debugging_port));
     }
@@ -89,6 +92,10 @@ const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Appl
 pub struct DownloadConfig {
     pub ask_where: bool,
     pub folder: String,
+    pub queue_paused: bool,
+    pub schedule_start: String,
+    pub safe_browsing: bool,
+    pub site_exceptions: Vec<crate::settings::SiteException>,
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +108,8 @@ pub struct CookieInfo {
     pub http_only: bool,
     pub session: bool,
     pub expires: f64,
+    pub same_site: String,
+    pub partition_key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -118,7 +127,7 @@ pub enum WebEvent {
     Accelerator(u64, Action),
     FindResult(u64, String),
     SiteDataCleared,
-    DownloadStarted(String, String),
+    DownloadStarted(String, String, String),
     DownloadProgress(String, u64, u64),
     DownloadCompleted(String, bool),
     IpcMessage(u64, String),
@@ -141,6 +150,33 @@ pub enum WebEvent {
         host: String,
         bad: bool,
     },
+    SafeBrowsingBlocked {
+        tab_id: u64,
+        url: String,
+        host: String,
+        matched: String,
+    },
+    SafeBrowsingUpdated(std::result::Result<usize, String>),
+    CookiesAll(Vec<CookieInfo>),
+    TabPreview(u64, Vec<u8>),
+    PasskeysSnapshot(Vec<crate::passkeys::PasskeyCredential>),
+    ExtensionLoaded {
+        folder: String,
+        id: String,
+        name: String,
+        ok: bool,
+        message: String,
+    },
+    ExtensionsChanged(String),
+    ExtensionsReload(String),
+    OpenSearchImported(std::result::Result<crate::settings::SearchEngineDef, String>),
+    TranslationDone(
+        u64,
+        std::result::Result<(Vec<String>, Vec<String>, String), String>,
+    ),
+    EmailBreachChecked(String, std::result::Result<Vec<String>, String>),
+    ExtensionUpdatesChecked(std::result::Result<Vec<String>, String>),
+    UserScriptUpdatesChecked(std::result::Result<Vec<String>, String>),
 }
 
 pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
@@ -290,53 +326,7 @@ fn shortcut_action(vk: u32) -> Option<Action> {
     let ctrl = key_down(VK_CONTROL.0 as i32);
     let shift = key_down(VK_SHIFT.0 as i32);
     let alt = key_down(VK_MENU.0 as i32);
-    if ctrl {
-        match vk {
-            0x54 => return Some(if shift { Action::RestoreClosedTab } else { Action::NewTab }),
-            0x50 if shift => return Some(Action::NewPrivateTab),
-            0x50 => return Some(Action::PrintPage),
-            0x53 if shift => return Some(Action::ScreenshotPage),
-            0x49 if shift => return Some(Action::OpenDevTools),
-            0x57 => return Some(Action::CloseActiveTab),
-            0x46 => return Some(Action::FindOpen),
-            0x44 => return Some(Action::ToggleBookmark),
-            0x48 => return Some(Action::OpenHistory),
-            0x4A => return Some(Action::OpenDownloads),
-            0x4F if shift => return Some(Action::OpenBookmarks),
-            0x4C => return Some(Action::FocusAddressBar),
-            0x52 => return Some(Action::Reload),
-            0x51 => return Some(Action::Quit),
-            0xBB | 0x6B => return Some(Action::ZoomIn),
-            0xBD | 0x6D => return Some(Action::ZoomOut),
-            0x30 | 0x60 => return Some(Action::ZoomReset),
-            0x09 => {
-                return Some(if shift {
-                    Action::PrevTab
-                } else {
-                    Action::NextTab
-                })
-            },
-            0x31 => return Some(Action::ActivateTabIndex(0)),
-            0x32 => return Some(Action::ActivateTabIndex(1)),
-            0x33 => return Some(Action::ActivateTabIndex(2)),
-            0x34 => return Some(Action::ActivateTabIndex(3)),
-            0x35 => return Some(Action::ActivateTabIndex(4)),
-            0x36 => return Some(Action::ActivateTabIndex(5)),
-            0x37 => return Some(Action::ActivateTabIndex(6)),
-            0x38 => return Some(Action::ActivateTabIndex(7)),
-            0x39 => return Some(Action::ActivateTabIndex(9)),
-            _ => {},
-        }
-    }
-    match vk {
-        0x74 => Some(Action::Reload),
-        0x7B => Some(Action::OpenDevTools),
-        0x7A => Some(Action::ToggleFullscreen),
-        0x25 if alt => Some(Action::Back),
-        0x27 if alt => Some(Action::Forward),
-        0x44 if alt => Some(Action::FocusAddressBar),
-        _ => None,
-    }
+    crate::shortcuts::action_for_vk(ctrl, shift, alt, vk)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -402,10 +392,15 @@ pub struct Page {
     downloads: RefCell<HashMap<String, ICoreWebView2DownloadOperation>>,
     adblock_enabled: Arc<AtomicBool>,
     https_only: Arc<AtomicBool>,
+    safe_browsing: Arc<AtomicBool>,
+    site_exceptions: Arc<RwLock<Vec<crate::settings::SiteException>>>,
+    passkey_authenticator: Rc<RefCell<Option<String>>>,
     muted: Cell<bool>,
     _owner_hwnd: isize,
     script_id: Rc<RefCell<Option<String>>>,
     last_dynamic: RefCell<Option<String>>,
+    queue: WebQueue,
+    ctx: egui::Context,
 }
 
 impl Page {
@@ -482,16 +477,23 @@ impl Page {
             downloads: RefCell::new(HashMap::new()),
             adblock_enabled: Arc::new(AtomicBool::new(settings.adblock_enabled)),
             https_only: Arc::new(AtomicBool::new(settings.https_only)),
+            safe_browsing: Arc::new(AtomicBool::new(settings.safe_browsing)),
+            site_exceptions: Arc::new(RwLock::new(settings.site_exceptions.clone())),
+            passkey_authenticator: Rc::new(RefCell::new(None)),
             muted: Cell::new(false),
             _owner_hwnd: owner_hwnd,
             script_id: Rc::new(RefCell::new(None)),
             last_dynamic: RefCell::new(None),
+            queue: queue.clone(),
+            ctx: ctx.clone(),
         });
 
         attach_events(&page, queue, ctx, download_config, owner_hwnd);
         if tab_id != u64::MAX {
             page.install_adblock();
         }
+        page.setup_passkeys();
+        page.setup_proxy_auth(settings);
         page.apply_emulation(settings);
         page.update_dynamic_script(
             settings,
@@ -737,6 +739,225 @@ impl Page {
         }
     }
 
+    fn listen_cdp_event(
+        &self,
+        event: &str,
+        callback: impl Fn(String) + 'static,
+    ) {
+        let Ok(receiver) = (unsafe {
+            self.core
+                .GetDevToolsProtocolEventReceiver(&HSTRING::from(event))
+        }) else {
+            return;
+        };
+        let handler = DevToolsProtocolEventReceivedEventHandler::create(Box::new(
+            move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut value = PWSTR::null();
+                if unsafe { args.ParameterObjectAsJson(&mut value) }.is_ok() && !value.is_null() {
+                    let text = pwstr_string(value);
+                    unsafe {
+                        windows::Win32::System::Com::CoTaskMemFree(Some(value.0 as *const c_void));
+                    }
+                    callback(text);
+                }
+                Ok(())
+            },
+        ));
+        let mut token = 0i64;
+        unsafe {
+            let _ = receiver.add_DevToolsProtocolEventReceived(&handler, &mut token);
+        }
+        // The receiver/handler is kept alive by WebView2 for the page lifetime.
+        std::mem::forget(receiver);
+        std::mem::forget(handler);
+    }
+
+    /// Evaluate JavaScript and return the CDP result value as JSON text.
+    pub fn cdp_eval_json(
+        &self,
+        expression: &str,
+        callback: impl FnOnce(std::result::Result<serde_json::Value, String>) + 'static,
+    ) {
+        let params = serde_json::json!({
+            "expression": expression,
+            "returnByValue": true,
+            "awaitPromise": true,
+        })
+        .to_string();
+        self.cdp("Runtime.evaluate", &params, move |result, json| {
+            if let Err(err) = result {
+                callback(Err(err));
+                return;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
+                callback(Err("некорректный ответ CDP".to_owned()));
+                return;
+            };
+            if let Some(exception) = value
+                .get("exceptionDetails")
+                .and_then(|details| details.get("text"))
+                .and_then(|text| text.as_str())
+            {
+                callback(Err(exception.to_owned()));
+                return;
+            }
+            callback(Ok(value
+                .get("result")
+                .and_then(|result| result.get("value"))
+                .cloned()
+                .unwrap_or(serde_json::Value::Null)));
+        });
+    }
+
+    /// Run JavaScript with a synthetic user gesture (needed for PiP and
+    /// clipboard/media APIs).
+    pub fn eval_with_gesture(&self, expression: &str) {
+        let params = serde_json::json!({
+            "expression": expression,
+            "userGesture": true,
+            "returnByValue": true,
+        })
+        .to_string();
+        self.cdp("Runtime.evaluate", &params, |_, _| {});
+    }
+
+    pub fn setup_passkeys(self: &Rc<Self>) {
+        self.cdp("WebAuthn.enable", "{}", |_, _| {});
+        let weak = Rc::downgrade(self);
+        let params = serde_json::json!({
+            "options": {
+                "protocol": "ctap2",
+                "transport": "internal",
+                "hasResidentKey": true,
+                "hasUserVerification": true,
+                "isUserVerified": true,
+                "automaticPresenceSimulation": true
+            }
+        })
+        .to_string();
+        self.cdp("WebAuthn.addVirtualAuthenticator", &params, move |result, json| {
+            let Some(page) = weak.upgrade() else { return; };
+            if result.is_err() {
+                eprintln!("[passkeys] virtual authenticator failed: {json}");
+                return;
+            }
+            let id = serde_json::from_str::<serde_json::Value>(&json)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("result")
+                        .and_then(|result| result.get("authenticatorId"))
+                        .and_then(|id| id.as_str())
+                        .map(str::to_owned)
+                });
+            let Some(id) = id else { return; };
+            *page.passkey_authenticator.borrow_mut() = Some(id);
+            page.restore_passkeys();
+            page.attach_webauthn_events();
+        });
+    }
+
+    fn restore_passkeys(&self) {
+        let Some(authenticator_id) = self.passkey_authenticator.borrow().clone() else {
+            return;
+        };
+        for credential in crate::passkeys::load() {
+            let params = serde_json::json!({
+                "authenticatorId": authenticator_id,
+                "credential": credential,
+            })
+            .to_string();
+            self.cdp("WebAuthn.addCredential", &params, |_, _| {});
+        }
+    }
+
+    fn attach_webauthn_events(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        for event in ["WebAuthn.credentialAdded", "WebAuthn.credentialAsserted", "WebAuthn.credentialDeleted"] {
+            let weak = weak.clone();
+            self.listen_cdp_event(event, move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.sync_passkeys();
+                }
+            });
+        }
+    }
+
+    pub fn sync_passkeys(&self) {
+        let Some(authenticator_id) = self.passkey_authenticator.borrow().clone() else {
+            return;
+        };
+        let params = serde_json::json!({ "authenticatorId": authenticator_id }).to_string();
+        let queue = self.queue.clone();
+        let ctx = self.ctx.clone();
+        self.cdp("WebAuthn.getCredentials", &params, move |result, json| {
+            if result.is_err() {
+                return;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return; };
+            let Some(list) = value
+                .get("result")
+                .and_then(|result| result.get("credentials"))
+                .and_then(|list| list.as_array())
+            else {
+                return;
+            };
+            let credentials: Vec<crate::passkeys::PasskeyCredential> = list
+                .iter()
+                .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                .collect();
+            if !credentials.is_empty() {
+                push(&queue, WebEvent::PasskeysSnapshot(credentials), &ctx);
+            }
+        });
+    }
+
+    fn setup_proxy_auth(self: &Rc<Self>, settings: &crate::settings::Settings) {
+        if settings.proxy_username.trim().is_empty() || settings.proxy_password.is_empty() {
+            return;
+        }
+        let username = settings.proxy_username.clone();
+        let password = settings.proxy_password.clone();
+        let weak = Rc::downgrade(self);
+        self.listen_cdp_event("Fetch.requestPaused", move |json| {
+            if let Some(page) = weak.upgrade() {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
+                    if let Some(request_id) = value.get("requestId").and_then(|id| id.as_str()) {
+                        let params = serde_json::json!({ "requestId": request_id }).to_string();
+                        page.cdp("Fetch.continueRequest", &params, |_, _| {});
+                    }
+                }
+            }
+        });
+        let weak = Rc::downgrade(self);
+        let username_cb = username.clone();
+        let password_cb = password.clone();
+        self.listen_cdp_event("Fetch.authRequired", move |json| {
+            let Some(page) = weak.upgrade() else { return; };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return; };
+            let Some(request_id) = value.get("requestId").and_then(|id| id.as_str()) else { return; };
+            let params = serde_json::json!({
+                "requestId": request_id,
+                "authChallengeResponse": {
+                    "response": "ProvideCredentials",
+                    "username": username_cb,
+                    "password": password_cb,
+                }
+            })
+            .to_string();
+            page.cdp("Fetch.continueWithAuth", &params, |_, _| {});
+        });
+        let params = serde_json::json!({
+            "handleAuthRequests": true,
+            "patterns": [{"urlPattern": "*"}]
+        })
+        .to_string();
+        self.cdp("Fetch.enable", &params, |_, _| {});
+    }
+
     /// Answer every resource request of this page with a tiny local HTML
     /// document, so a hidden import page can take on any origin without
     /// touching the network.
@@ -836,6 +1057,7 @@ impl Page {
                 {
                     if args.SetResponse(&response).is_ok() {
                         crate::adblock::record_blocked();
+                        crate::adblock::log_blocked(&uri);
                         if std::env::var_os("WATERWOLF_DEBUG_ADBLOCK").is_some() {
                             eprintln!("[adblock] blocked {uri}");
                         }
@@ -858,6 +1080,11 @@ impl Page {
         self.adblock_enabled
             .store(settings.adblock_enabled, Ordering::Relaxed);
         self.https_only.store(settings.https_only, Ordering::Relaxed);
+        self.safe_browsing.store(settings.safe_browsing, Ordering::Relaxed);
+        crate::shortcuts::set_live_bindings(settings.shortcut_bindings.clone());
+        if let Ok(mut exceptions) = self.site_exceptions.write() {
+            *exceptions = settings.site_exceptions.clone();
+        }
         self.apply_user_agent_override(&settings.page_language);
         self.cdp(
             "Emulation.setAutoDarkModeOverride",
@@ -1017,6 +1244,10 @@ impl Page {
         false
     }
 
+    pub fn has_download(&self, url: &str) -> bool {
+        self.downloads.borrow().contains_key(url)
+    }
+
     pub fn pause_download(&self, url: &str, pause: bool) -> bool {
         let operation = self.downloads.borrow().get(url).cloned();
         if let Some(operation) = operation {
@@ -1071,37 +1302,135 @@ impl Page {
                 return false;
             };
             let path_text = path.to_owned();
+            let folder = PathBuf::from(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("")
+                .to_owned();
             let path_h = HSTRING::from(path);
             let queue = queue.clone();
             let ctx = ctx.clone();
             let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
                 move |result, extension| {
-                    let message = if result.is_ok() {
-                        let name = extension
-                            .as_ref()
-                            .and_then(|ext| {
-                                let mut ptr = PWSTR::null();
-                                if ext.Name(&mut ptr).is_ok() {
-                                    let text = pwstr_string(ptr);
-                                    windows::Win32::System::Com::CoTaskMemFree(Some(
-                                        ptr.0 as *const c_void,
-                                    ));
-                                    Some(text)
-                                } else {
-                                    None
-                                }
-                            })
-                            .unwrap_or_else(|| "расширение".to_owned());
-                        format!("Расширение загружено: {name}")
+                    let mut id = String::new();
+                    let mut name = String::new();
+                    if let Some(ext) = extension.as_ref() {
+                        let mut ptr = PWSTR::null();
+                        if ext.Name(&mut ptr).is_ok() {
+                            name = pwstr_string(ptr);
+                            windows::Win32::System::Com::CoTaskMemFree(Some(ptr.0 as *const c_void));
+                        }
+                        let mut ptr = PWSTR::null();
+                        if ext.Id(&mut ptr).is_ok() {
+                            id = pwstr_string(ptr);
+                            windows::Win32::System::Com::CoTaskMemFree(Some(ptr.0 as *const c_void));
+                        }
+                    }
+                    let ok = result.is_ok();
+                    let message = if ok {
+                        format!("Расширение загружено: {}", if name.is_empty() { "расширение" } else { &name })
                     } else {
                         format!("Не удалось загрузить расширение {path_text}: {result:?}")
                     };
-                    push(&queue, WebEvent::Notice(message), &ctx);
+                    push(
+                        &queue,
+                        WebEvent::ExtensionLoaded { folder, id, name, ok, message },
+                        &ctx,
+                    );
                     Ok(())
                 },
             ));
             profile7.AddBrowserExtension(&path_h, &handler).is_ok()
         }
+    }
+
+    fn with_extension(
+        &self,
+        id: &str,
+        queue: WebQueue,
+        ctx: egui::Context,
+        action: impl Fn(&ICoreWebView2BrowserExtension, &WebQueue, &egui::Context) + 'static,
+    ) -> bool {
+        let Ok(core13) = self.core.cast::<ICoreWebView2_13>() else {
+            return false;
+        };
+        unsafe {
+            let Ok(profile) = core13.Profile() else { return false; };
+            let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else { return false; };
+            let target_id = id.to_owned();
+            let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(
+                move |result, list| {
+                    if result.is_ok() {
+                        if let Some(list) = list {
+                            let mut count = 0u32;
+                            unsafe { let _ = list.Count(&mut count); }
+                            for index in 0..count {
+                                let Ok(ext) = (unsafe { list.GetValueAtIndex(index) }) else { continue; };
+                                let mut ptr = PWSTR::null();
+                                if unsafe { ext.Id(&mut ptr) }.is_ok() {
+                                    let current = pwstr_string(ptr);
+                                    unsafe {
+                                        windows::Win32::System::Com::CoTaskMemFree(Some(ptr.0 as *const c_void));
+                                    }
+                                    if current == target_id {
+                                        action(&ext, &queue, &ctx);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+            ));
+            profile7.GetBrowserExtensions(&handler).is_ok()
+        }
+    }
+
+    pub fn set_browser_extension_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        queue: WebQueue,
+        ctx: egui::Context,
+    ) -> bool {
+        let label = if enabled { "включено" } else { "выключено" };
+        self.with_extension(id, queue.clone(), ctx.clone(), move |ext, queue, ctx| unsafe {
+            let queue = queue.clone();
+            let ctx = ctx.clone();
+            let handler = BrowserExtensionEnableCompletedHandler::create(Box::new(move |result| {
+                let message = if result.is_ok() {
+                    format!("Расширение {label}")
+                } else {
+                    format!("Не удалось изменить состояние расширения: {result:?}")
+                };
+                push(&queue, WebEvent::ExtensionsChanged(message), &ctx);
+                Ok(())
+            }));
+            let _ = ext.Enable(enabled, &handler);
+        })
+    }
+
+    pub fn remove_browser_extension(
+        &self,
+        id: &str,
+        queue: WebQueue,
+        ctx: egui::Context,
+    ) -> bool {
+        self.with_extension(id, queue.clone(), ctx.clone(), move |ext, queue, ctx| unsafe {
+            let queue = queue.clone();
+            let ctx = ctx.clone();
+            let handler = BrowserExtensionRemoveCompletedHandler::create(Box::new(move |result| {
+                let message = if result.is_ok() {
+                    "Расширение удалено".to_owned()
+                } else {
+                    format!("Не удалось удалить расширение: {result:?}")
+                };
+                push(&queue, WebEvent::ExtensionsChanged(message), &ctx);
+                Ok(())
+            }));
+            let _ = ext.Remove(&handler);
+        })
     }
 
     pub fn fetch_cookies(&self, uri: &str, queue: WebQueue, ctx: egui::Context) {
@@ -1161,6 +1490,8 @@ impl Page {
                             http_only: http_only.as_bool(),
                             session: session.as_bool(),
                             expires,
+                            same_site: String::new(),
+                            partition_key: String::new(),
                         };
                         free(name);
                         free(value);
@@ -1238,6 +1569,125 @@ impl Page {
             return false;
         };
         unsafe { manager.DeleteAllCookies().is_ok() }
+    }
+
+    /// Clear cookies plus localStorage, IndexedDB, CacheStorage and service
+    /// workers for one host using CDP Storage.clearDataForOrigin.
+    pub fn clear_site_data_for_host(
+        self: &Rc<Self>,
+        host: &str,
+        queue: WebQueue,
+        ctx: egui::Context,
+    ) {
+        let host = crate::permissions::normalize_host(host);
+        if host.is_empty() {
+            return;
+        }
+        for scheme in ["https", "http"] {
+            let uri = format!("{scheme}://{host}/");
+            self.delete_cookies_for_uri(&uri);
+            let params = serde_json::json!({
+                "origin": format!("{scheme}://{host}"),
+                "storageTypes": "all",
+            })
+            .to_string();
+            let queue = queue.clone();
+            let ctx = ctx.clone();
+            self.cdp("Storage.clearDataForOrigin", &params, move |result, json| {
+                if let Err(err) = result {
+                    eprintln!("[clear] Storage.clearDataForOrigin failed: {err} {json}");
+                }
+                push(&queue, WebEvent::SiteDataCleared, &ctx);
+            });
+        }
+    }
+
+    pub fn fetch_all_cookies(&self, queue: WebQueue, ctx: egui::Context) {
+        let queue = queue.clone();
+        let ctx = ctx.clone();
+        self.cdp("Network.getAllCookies", "{}", move |result, json| {
+            if result.is_err() {
+                push(&queue, WebEvent::Notice(format!("Не удалось получить cookie: {json}")), &ctx);
+                return;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else {
+                return;
+            };
+            let Some(list) = value
+                .get("result")
+                .and_then(|result| result.get("cookies"))
+                .and_then(|list| list.as_array())
+            else {
+                return;
+            };
+            let cookies: Vec<CookieInfo> = list
+                .iter()
+                .map(|item| {
+                    let partition = item
+                        .get("partitionKey")
+                        .map(|key| key.to_string())
+                        .unwrap_or_default();
+                    let expires = item.get("expires").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+                    CookieInfo {
+                        name: item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
+                        value: item.get("value").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
+                        domain: item.get("domain").and_then(|v| v.as_str()).unwrap_or("").to_owned(),
+                        path: item.get("path").and_then(|v| v.as_str()).unwrap_or("/").to_owned(),
+                        secure: item.get("secure").and_then(|v| v.as_bool()).unwrap_or(false),
+                        http_only: item.get("httpOnly").and_then(|v| v.as_bool()).unwrap_or(false),
+                        session: item.get("session").and_then(|v| v.as_bool()).unwrap_or(expires < 0.0),
+                        expires: if expires > 0.0 { expires } else { 0.0 },
+                        same_site: item
+                            .get("sameSite")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_owned(),
+                        partition_key: if partition == "null" { String::new() } else { partition },
+                    }
+                })
+                .collect();
+            push(&queue, WebEvent::CookiesAll(cookies), &ctx);
+        });
+    }
+
+    pub fn set_cookie_json(&self, params: &serde_json::Value, queue: WebQueue, ctx: egui::Context) {
+        let params = params.to_string();
+        self.cdp("Network.setCookie", &params, move |result, json| {
+            let message = if result.is_ok() {
+                "Cookie сохранено".to_owned()
+            } else {
+                format!("Не удалось сохранить cookie: {json}")
+            };
+            push(&queue, WebEvent::Notice(message), &ctx);
+        });
+    }
+
+    pub fn delete_cookie_json(&self, params: &serde_json::Value, queue: WebQueue, ctx: egui::Context) {
+        let params = params.to_string();
+        self.cdp("Network.deleteCookies", &params, move |result, json| {
+            if let Err(err) = result {
+                push(&queue, WebEvent::Notice(format!("Не удалось удалить cookie: {err} {json}")), &ctx);
+            }
+        });
+    }
+
+    pub fn capture_tab_preview(&self, queue: WebQueue, ctx: egui::Context) {
+        let tab_id = self.tab_id;
+        self.cdp("Page.captureScreenshot", r#"{"format":"png","fromSurface":true}"#, move |result, json| {
+            if result.is_err() {
+                return;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return; };
+            let Some(data) = value.get("result").and_then(|r| r.get("data")).and_then(|v| v.as_str()) else {
+                return;
+            };
+            use base64::Engine as _;
+            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
+                if !bytes.is_empty() {
+                    push(&queue, WebEvent::TabPreview(tab_id, bytes), &ctx);
+                }
+            }
+        });
     }
 
     /// Save the current page as MHTML (via CDP) or standalone HTML.
@@ -1596,6 +2046,52 @@ fn attach_events(
                 let mut uri = PWSTR::null();
                 let _ = operation.Uri(&mut uri);
                 let url = pwstr_string(uri);
+                let mut mime_ptr = PWSTR::null();
+                let mime = if operation.MimeType(&mut mime_ptr).is_ok() {
+                    let text = pwstr_string(mime_ptr);
+                    if !mime_ptr.is_null() {
+                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                            mime_ptr.0 as *const c_void,
+                        ));
+                    }
+                    text
+                } else {
+                    String::new()
+                };
+                {
+                    let (safe_browsing, exceptions) = {
+                        let config = download_config
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner());
+                        (config.safe_browsing, config.site_exceptions.clone())
+                    };
+                    if safe_browsing {
+                        let host = url::Url::parse(&url)
+                            .ok()
+                            .and_then(|parsed| parsed.host_str().map(|h| crate::permissions::normalize_host(h)))
+                            .unwrap_or_default();
+                        let exempt = exceptions.iter().any(|item| {
+                            item.safe_browsing
+                                && (item.host == host || host.ends_with(&format!(".{}", item.host)))
+                        });
+                        if !exempt {
+                            if let crate::safebrowsing::Verdict::Malicious(matched) = crate::safebrowsing::check_url(&url) {
+                                let _ = args.SetCancel(true);
+                                push(
+                                    &q,
+                                    WebEvent::SafeBrowsingBlocked {
+                                        tab_id,
+                                        url: url.clone(),
+                                        host,
+                                        matched,
+                                    },
+                                    &c,
+                                );
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
                 let mut path_ptr = PWSTR::null();
                 let _ = args.ResultFilePath(&mut path_ptr);
                 let mut path = PathBuf::from(pwstr_string(path_ptr));
@@ -1635,7 +2131,7 @@ fn attach_events(
                         .borrow_mut()
                         .insert(url.clone(), operation.clone());
                 }
-                push(&q, WebEvent::DownloadStarted(url.clone(), path_text), &c);
+                push(&q, WebEvent::DownloadStarted(url.clone(), path_text, mime.clone()), &c);
                 let q_bytes = q.clone();
                 let c_bytes = c.clone();
                 let url_bytes = url.clone();
@@ -1711,6 +2207,8 @@ fn attach_events(
         let q = queue.clone();
         let c = ctx.clone();
         let https_only = page.https_only.clone();
+        let safe_browsing = page.safe_browsing.clone();
+        let site_exceptions = page.site_exceptions.clone();
         let _ = page.core.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
                 let mut uri = String::new();
@@ -1728,11 +2226,20 @@ fn attach_events(
                         uri = source_of(core);
                     }
                 }
-                if https_only.load(Ordering::Relaxed) && uri.starts_with("http://") {
-                    let host = url::Url::parse(&uri)
-                        .ok()
-                        .and_then(|url| url.host_str().map(str::to_owned))
-                        .unwrap_or_default();
+                let host = url::Url::parse(&uri)
+                    .ok()
+                    .and_then(|url| url.host_str().map(|h| crate::permissions::normalize_host(h)))
+                    .unwrap_or_default();
+                let exception = site_exceptions
+                    .read()
+                    .ok()
+                    .and_then(|list| {
+                        list.iter()
+                            .find(|item| item.host == host || host.ends_with(&format!(".{}", item.host)))
+                            .cloned()
+                    });
+                let https_exempt = exception.as_ref().is_some_and(|item| item.https_only);
+                if https_only.load(Ordering::Relaxed) && uri.starts_with("http://") && !https_exempt {
                     let local = host == "localhost"
                         || host == "127.0.0.1"
                         || host == "::1"
@@ -1746,6 +2253,22 @@ fn attach_events(
                             let secure = format!("https://{}", &uri[7..]);
                             let _ = core.Navigate(&HSTRING::from(secure));
                         }
+                        return Ok(());
+                    }
+                }
+                if safe_browsing.load(Ordering::Relaxed)
+                    && (uri.starts_with("http://") || uri.starts_with("https://"))
+                    && !exception.as_ref().is_some_and(|item| item.safe_browsing)
+                {
+                    if let crate::safebrowsing::Verdict::Malicious(matched) = crate::safebrowsing::check_host(&host) {
+                        if let Some(args) = args.as_ref() {
+                            let _ = args.SetCancel(true);
+                        }
+                        push(
+                            &q,
+                            WebEvent::SafeBrowsingBlocked { tab_id, url: uri, host, matched },
+                            &c,
+                        );
                         return Ok(());
                     }
                 }

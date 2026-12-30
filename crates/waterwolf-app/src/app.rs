@@ -129,9 +129,17 @@ pub fn register_as_default_browser() -> String {
         reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\URLAssociations", "/v", "https", "/d", "WaterwolfHTML"]);
         reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\FileAssociations", "/v", ".html", "/d", "WaterwolfHTML"]);
         reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\FileAssociations", "/v", ".htm", "/d", "WaterwolfHTML"]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\URLAssociations", "/v", "mailto", "/d", "WaterwolfMailto"]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\URLAssociations", "/v", "webcal", "/d", "WaterwolfWebcal"]);
         reg(&["HKCU\\Software\\Classes\\WaterwolfHTML", "/ve", "/d", "Waterwolf HTML Document"]);
         reg(&["HKCU\\Software\\Classes\\WaterwolfHTML\\DefaultIcon", "/ve", "/d", &format!("\"{exe}\",0")]);
         reg(&["HKCU\\Software\\Classes\\WaterwolfHTML\\shell\\open\\command", "/ve", "/d", &format!("\"{exe}\" \"%1\"")]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfMailto", "/ve", "/d", "Waterwolf Mail Link"]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfMailto\\DefaultIcon", "/ve", "/d", &format!("\"{exe}\",0")]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfMailto\\shell\\open\\command", "/ve", "/d", &format!("\"{exe}\" \"%1\"")]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfWebcal", "/ve", "/d", "Waterwolf Calendar Link"]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfWebcal\\DefaultIcon", "/ve", "/d", &format!("\"{exe}\",0")]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfWebcal\\shell\\open\\command", "/ve", "/d", &format!("\"{exe}\" \"%1\"")]);
         reg(&["HKCU\\Software\\RegisteredApplications", "/v", "Waterwolf", "/d", "Software\\Waterwolf\\Capabilities"]);
         let _ = std::process::Command::new("cmd")
             .args(["/C", "start", "", "ms-settings:defaultapps"])
@@ -221,8 +229,10 @@ pub fn perform_action(core: &Rc<AppCore>, action: Action) {
     }
     match action {
         Action::Quit | Action::CloseWindow => {
+            core.record_closed_window();
             core.save_last_closed_window();
             core.save_session();
+            core.unregister_window();
             core.browser.borrow_mut().quit_requested = true;
             core.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         },
@@ -436,6 +446,7 @@ impl App {
         };
         self.initialized = true;
         self.core.set_window(window.clone());
+        self.core.resume_interrupted_downloads();
         if let Some(monitor) = self.monitor.and_then(|index| nth_monitor(&window, index)) {
             let size = window.outer_size();
             let monitor_pos = monitor.position();
@@ -509,6 +520,29 @@ impl App {
             }
         }
         core.scale_factor.set(ctx.pixels_per_point());
+        {
+            let settings = core.browser.borrow().settings.clone();
+            let monitor_name = core
+                .window()
+                .and_then(|window| window.current_monitor())
+                .and_then(|monitor| monitor.name().map(|name| name.to_string()));
+            let desired_scale = monitor_name
+                .as_deref()
+                .and_then(|name| settings.monitor_scale(name))
+                .unwrap_or(settings.ui_scale);
+            if (ctx.zoom_factor() - desired_scale).abs() > 0.01 {
+                ctx.set_zoom_factor(desired_scale);
+            }
+            let high_contrast = windows_high_contrast();
+            let preset = if settings.auto_high_contrast && high_contrast {
+                "high_contrast"
+            } else if settings.theme_preset.is_empty() {
+                if settings.light_theme { "light" } else { "dark" }
+            } else {
+                settings.theme_preset.as_str()
+            };
+            theme::set_preset(preset);
+        }
         let screen = ctx.content_rect();
         let maximized = core.is_maximized();
         if screen != self.last_screen || maximized != self.last_maximized {
@@ -706,74 +740,55 @@ fn resize_direction(
     }
 }
 
-fn global_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<Action> {
+fn global_shortcut(
+    settings: &crate::settings::Settings,
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Option<Action> {
     use egui::Key;
     let ctrl = modifiers.ctrl || (cfg!(target_os = "macos") && modifiers.command);
     let alt = modifiers.alt;
     let shift = modifiers.shift;
-
-    if ctrl {
-        match key {
-            Key::T if shift => return Some(Action::RestoreClosedTab),
-            Key::T => return Some(Action::NewTab),
-            Key::N if shift => return Some(Action::NewPrivateWindow),
-            Key::N => return Some(Action::NewWindow),
-            Key::P if shift => return Some(Action::NewPrivateTab),
-            Key::P => return Some(Action::PrintPage),
-            Key::S if shift => return Some(Action::ScreenshotPage),
-            Key::I if shift => return Some(Action::OpenDevTools),
-            Key::W if shift => return Some(Action::CloseWindow),
-            Key::W => return Some(Action::CloseActiveTab),
-            Key::F => return Some(Action::FindOpen),
-            Key::D => return Some(Action::ToggleBookmark),
-            Key::H => return Some(Action::OpenHistory),
-            Key::J => return Some(Action::OpenDownloads),
-            Key::O if shift => return Some(Action::OpenBookmarks),
-            Key::O => return Some(Action::OpenFileDialog),
-            Key::U => return Some(Action::ViewSource),
-            Key::L => return Some(Action::FocusAddressBar),
-            Key::R if shift => return Some(Action::HardReload),
-            Key::R => return Some(Action::Reload),
-            Key::B if shift => return Some(Action::ToggleBookmarksBar),
-            Key::K if shift => return Some(Action::OpenTabSearch),
-            Key::A if shift => return Some(Action::OpenTabSearch),
-            Key::Delete if shift => return Some(Action::OpenClearData),
-            Key::Q => return Some(Action::Quit),
-            Key::Plus | Key::Equals => return Some(Action::ZoomIn),
-            Key::Minus => return Some(Action::ZoomOut),
-            Key::Num0 => return Some(Action::ZoomReset),
-            Key::Tab => {
-                return Some(if shift {
-                    Action::PrevTab
-                } else {
-                    Action::NextTab
-                });
-            },
-            Key::Num1 => return Some(Action::ActivateTabIndex(0)),
-            Key::Num2 => return Some(Action::ActivateTabIndex(1)),
-            Key::Num3 => return Some(Action::ActivateTabIndex(2)),
-            Key::Num4 => return Some(Action::ActivateTabIndex(3)),
-            Key::Num5 => return Some(Action::ActivateTabIndex(4)),
-            Key::Num6 => return Some(Action::ActivateTabIndex(5)),
-            Key::Num7 => return Some(Action::ActivateTabIndex(6)),
-            Key::Num8 => return Some(Action::ActivateTabIndex(7)),
-            Key::Num9 => return Some(Action::ActivateTabIndex(usize::MAX)),
-            _ => {},
+    if let Some(name) = crate::shortcuts::egui_key_name(key) {
+        if let Some(action) = crate::shortcuts::action_for_key(settings, ctrl, shift, alt, name) {
+            return Some(action);
         }
     }
-
     match key {
-        Key::F5 => Some(Action::Reload),
         Key::F7 => Some(Action::ToggleCaretBrowsing),
-        Key::F11 => Some(Action::ToggleFullscreen),
-        Key::F12 => Some(Action::OpenDevTools),
-        Key::ArrowLeft if alt => Some(Action::Back),
-        Key::ArrowRight if alt => Some(Action::Forward),
-        Key::Home if alt => Some(Action::Home),
-        Key::D if alt => Some(Action::FocusAddressBar),
         _ => None,
     }
 }
+
+#[cfg(target_os = "windows")]
+fn windows_high_contrast() -> bool {
+    use std::mem::size_of;
+    use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut info = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            info.cbSize,
+            Some(&mut info as *mut _ as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+            && (info.dwFlags & HCF_HIGHCONTRASTON) != Default::default()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_high_contrast() -> bool {
+    false
+}
+
+
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -857,12 +872,19 @@ impl eframe::App for App {
                 } => {
                     let code = physical_key.unwrap_or(*key);
                     if code == egui::Key::Escape {
-                        if let Some(action) = self.escape_action() {
+                        if self.core.browser.borrow().profile_menu_open {
+                            self.core.browser.borrow_mut().profile_menu_open = false;
+                            consumed[index] = true;
+                        } else if let Some(action) = self.escape_action() {
                             actions.push(action);
                             consumed[index] = true;
                         }
                     } else if self.core.browser.borrow().quick_links_editor.is_none() {
-                        if let Some(action) = global_shortcut(code, *modifiers) {
+                        let shortcut = {
+                            let browser = self.core.browser.borrow();
+                            global_shortcut(&browser.settings, code, *modifiers)
+                        };
+                        if let Some(action) = shortcut {
                             actions.push(action);
                             consumed[index] = true;
                         }
@@ -908,8 +930,10 @@ impl eframe::App for App {
             .is_some_and(|ms| self.started.elapsed() >= Duration::from_millis(ms));
         if (core.browser.borrow().quit_requested || autoclose) && !self.close_sent {
             self.close_sent = true;
+            core.record_closed_window();
             core.save_last_closed_window();
             core.save_session();
+            core.unregister_window();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -952,6 +976,7 @@ impl eframe::App for App {
             browser.store.save_if_dirty();
         }
         self.core.save_session();
+        self.core.unregister_window();
         #[cfg(target_os = "windows")]
         let _ = std::fs::remove_dir_all(crate::app::profile_dir().join("WebView2-Private"));
         if crate::app::is_guest() {

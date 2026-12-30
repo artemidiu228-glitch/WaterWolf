@@ -567,9 +567,8 @@ fn copy_dir_all(source: &Path, dest: &Path) -> std::io::Result<usize> {
     Ok(count)
 }
 
-pub fn backup_profile(dest: &Path) -> Result<usize, String> {
+pub fn backup_profile_from(profile: &Path, dest: &Path) -> Result<usize, String> {
     std::fs::create_dir_all(dest).map_err(|err| format!("Не удалось создать папку резервной копии: {err}"))?;
-    let profile = crate::app::profile_dir();
     let mut count = 0;
     for item in BACKUP_ITEMS {
         let source = profile.join(item);
@@ -591,11 +590,10 @@ pub fn backup_profile(dest: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
-pub fn restore_profile(source: &Path) -> Result<usize, String> {
+pub fn restore_profile_to(source: &Path, profile: &Path) -> Result<usize, String> {
     if !source.is_dir() {
         return Err("Папка резервной копии не найдена".to_owned());
     }
-    let profile = crate::app::profile_dir();
     let mut count = 0;
     for item in BACKUP_ITEMS {
         let from = source.join(item);
@@ -608,6 +606,14 @@ pub fn restore_profile(source: &Path) -> Result<usize, String> {
         }
     }
     Ok(count)
+}
+
+pub fn backup_profile(dest: &Path) -> Result<usize, String> {
+    backup_profile_from(&crate::app::profile_dir(), dest)
+}
+
+pub fn restore_profile(source: &Path) -> Result<usize, String> {
+    restore_profile_to(source, &crate::app::profile_dir())
 }
 
 /// Settings JSON export (without per-user tokens; Waterwolf has none).

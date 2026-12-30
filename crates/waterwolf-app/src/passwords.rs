@@ -10,6 +10,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 const FILE_MAGIC: &[u8; 4] = b"WWP1";
+const FILE_MAGIC_V2: &[u8; 4] = b"WWP2";
+const KDF_ITERATIONS: u32 = 120_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PasswordHistoryEntry {
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub changed: u64,
+}
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PasswordEntry {
@@ -31,6 +41,8 @@ pub struct PasswordEntry {
     /// Base32 TOTP secret for two-factor codes.
     #[serde(default)]
     pub totp_secret: String,
+    #[serde(default)]
+    pub history: Vec<PasswordHistoryEntry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -61,6 +73,9 @@ pub struct PasswordVault {
     pub entries: Vec<PasswordEntry>,
     pub autofill: Vec<AutofillEntry>,
     dirty: bool,
+    pub locked: bool,
+    key: Option<Vec<u8>>,
+    salt: Vec<u8>,
 }
 
 fn vault_path() -> PathBuf {
@@ -270,6 +285,14 @@ fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
+pub fn protect_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    protect(data)
+}
+
+pub fn unprotect_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    unprotect(data)
+}
+
 impl Default for PasswordVault {
     fn default() -> Self {
         Self::load()
@@ -278,36 +301,147 @@ impl Default for PasswordVault {
 
 impl PasswordVault {
     pub fn load() -> Self {
-        let file = std::fs::read(vault_path())
-            .ok()
-            .and_then(|raw| {
-                if raw.len() <= FILE_MAGIC.len() || &raw[..FILE_MAGIC.len()] != FILE_MAGIC {
-                    return None;
+        let raw = std::fs::read(vault_path()).unwrap_or_default();
+        let mut vault = Self {
+            entries: Vec::new(),
+            autofill: Vec::new(),
+            dirty: false,
+            locked: false,
+            key: None,
+            salt: Vec::new(),
+        };
+        if raw.len() > 8 && &raw[..4] == FILE_MAGIC_V2 {
+            vault.salt = raw[4..20].to_vec();
+            vault.locked = true;
+            return vault;
+        }
+        if raw.len() > FILE_MAGIC.len() && &raw[..FILE_MAGIC.len()] == FILE_MAGIC {
+            if has_master_password() {
+                // Legacy DPAPI file protected by the UI master-password gate:
+                // do not expose entries until the password is entered.
+                vault.locked = true;
+                return vault;
+            }
+            if let Some(plain) = unprotect(&raw[FILE_MAGIC.len()..]) {
+                if let Ok(file) = parse_vault(&plain) {
+                    vault.entries = file.entries;
+                    vault.autofill = file.autofill;
                 }
-                let plain = unprotect(&raw[FILE_MAGIC.len()..])?;
-                if let Ok(vault) = serde_json::from_slice::<VaultFile>(&plain) {
-                    return Some(vault);
-                }
-                serde_json::from_slice::<Vec<PasswordEntry>>(&plain)
-                    .ok()
-                    .map(|entries| VaultFile { entries, autofill: Vec::new() })
-            })
-            .unwrap_or_default();
-        Self { entries: file.entries, autofill: file.autofill, dirty: false }
+            }
+        }
+        vault
+    }
+
+    /// Unlock a vault encrypted with the master password. Legacy DPAPI files
+    /// are migrated to AES-256-GCM on the first successful unlock.
+    pub fn unlock(&mut self, password: &str) -> Result<(), String> {
+        if !verify_master_password(password) {
+            return Err("Неверный мастер-пароль".to_owned());
+        }
+        let raw = std::fs::read(vault_path()).unwrap_or_default();
+        if raw.len() > 20 && &raw[..4] == FILE_MAGIC_V2 {
+            let salt = raw[4..20].to_vec();
+            let key = derive_key(password, &salt)?;
+            let plain = decrypt_v2(&key, &raw[20..])?;
+            let file = parse_vault(&plain)?;
+            self.entries = file.entries;
+            self.autofill = file.autofill;
+            self.salt = salt;
+            self.key = Some(key);
+            self.locked = false;
+            self.dirty = false;
+            return Ok(());
+        }
+        if raw.len() > FILE_MAGIC.len() && &raw[..FILE_MAGIC.len()] == FILE_MAGIC {
+            let plain = unprotect(&raw[FILE_MAGIC.len()..]).ok_or_else(|| "Не удалось расшифровать хранилище".to_owned())?;
+            let file = parse_vault(&plain)?;
+            self.entries = file.entries;
+            self.autofill = file.autofill;
+            self.locked = false;
+            self.salt = new_salt();
+            self.key = Some(derive_key(password, &self.salt)?);
+            self.dirty = true;
+            self.save();
+            return Ok(());
+        }
+        // Master password exists but the vault file is missing/empty.
+        self.entries.clear();
+        self.autofill.clear();
+        self.locked = false;
+        self.salt = new_salt();
+        self.key = Some(derive_key(password, &self.salt)?);
+        self.dirty = true;
+        self.save();
+        Ok(())
+    }
+
+    /// Re-encrypt the vault with a new master password and store its lock hash.
+    pub fn set_master_password(&mut self, password: &str) -> Result<(), String> {
+        if self.locked {
+            return Err("Сначала разблокируйте хранилище".to_owned());
+        }
+        write_lock_file(password)?;
+        self.salt = new_salt();
+        self.key = Some(derive_key(password, &self.salt)?);
+        self.dirty = true;
+        self.save();
+        if self.key.is_none() {
+            return Err("Не удалось перешифровать хранилище".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn clear_master_password(&mut self) -> Result<(), String> {
+        if self.locked {
+            return Err("Сначала разблокируйте хранилище".to_owned());
+        }
+        remove_lock_file()?;
+        self.key = None;
+        self.salt.clear();
+        self.dirty = true;
+        self.save();
+        Ok(())
+    }
+
+    pub fn lock(&mut self) {
+        self.entries.clear();
+        self.autofill.clear();
+        self.key = None;
+        self.locked = true;
+        self.dirty = false;
     }
 
     pub fn save(&mut self) {
+        if self.locked {
+            return;
+        }
         let file = VaultFile { entries: self.entries.clone(), autofill: self.autofill.clone() };
         let Ok(json) = serde_json::to_vec(&file) else {
             return;
         };
-        let Some(encrypted) = protect(&json) else {
-            eprintln!("[passwords] DPAPI encrypt failed");
-            return;
+        let bytes = if let Some(key) = &self.key {
+            if self.salt.len() != 16 {
+                self.salt = new_salt();
+            }
+            let Some(encrypted) = encrypt_v2(key, &json) else {
+                eprintln!("[passwords] AES encrypt failed");
+                return;
+            };
+            let mut bytes = Vec::with_capacity(4 + 16 + encrypted.len());
+            bytes.extend_from_slice(FILE_MAGIC_V2);
+            bytes.extend_from_slice(&self.salt);
+            bytes.extend_from_slice(&encrypted);
+            bytes
+        } else {
+            let Some(encrypted) = protect(&json) else {
+                eprintln!("[passwords] DPAPI encrypt failed");
+                return;
+            };
+            let mut bytes = Vec::with_capacity(FILE_MAGIC.len() + encrypted.len());
+            bytes.extend_from_slice(FILE_MAGIC);
+            bytes.extend_from_slice(&encrypted);
+            bytes
         };
-        let mut bytes = Vec::with_capacity(FILE_MAGIC.len() + encrypted.len());
-        bytes.extend_from_slice(FILE_MAGIC);
-        bytes.extend_from_slice(&encrypted);
         let path = vault_path();
         let tmp = path.with_extension("dat.tmp");
         if std::fs::write(&tmp, &bytes).is_ok() {
@@ -336,6 +470,14 @@ impl PasswordVault {
         {
             if entry.password == password {
                 return false;
+            }
+            entry.history.push(PasswordHistoryEntry {
+                password: entry.password.clone(),
+                changed: entry.updated,
+            });
+            if entry.history.len() > 20 {
+                let remove = entry.history.len() - 20;
+                entry.history.drain(0..remove);
             }
             entry.password = password.to_owned();
             entry.updated = now;
@@ -374,6 +516,16 @@ impl PasswordVault {
         };
         entry.host = host;
         entry.username = username.trim().to_owned();
+        if entry.password != password {
+            entry.history.push(PasswordHistoryEntry {
+                password: entry.password.clone(),
+                changed: entry.updated,
+            });
+            if entry.history.len() > 20 {
+                let remove = entry.history.len() - 20;
+                entry.history.drain(0..remove);
+            }
+        }
         entry.password = password.to_owned();
         entry.title = title.trim().to_owned();
         entry.notes = notes.trim().to_owned();
@@ -551,6 +703,7 @@ impl PasswordVault {
                 title,
                 notes,
                 totp_secret: totp.trim().replace(' ', "").to_ascii_uppercase(),
+                history: Vec::new(),
             });
             count += 1;
         }
@@ -567,18 +720,65 @@ impl PasswordVault {
         const DIGITS: &[u8] = b"23456789";
         const SYMBOLS: &[u8] = b"!@#$%^&*-_=+?";
         let mut alphabet: Vec<u8> = LOWER.to_vec();
-        if uppercase { alphabet.extend_from_slice(UPPER); }
-        if digits { alphabet.extend_from_slice(DIGITS); }
-        if symbols { alphabet.extend_from_slice(SYMBOLS); }
-        let length = length.clamp(8, 128);
-        let mut out = String::with_capacity(length);
-        let mut seed = [0u8; 16];
-        for _ in 0..length {
-            seed = uuid::Uuid::new_v4().into_bytes();
-            let byte = seed[0] as usize;
-            out.push(alphabet[byte % alphabet.len()] as char);
+        let mut required: Vec<u8> = vec![LOWER[random_byte() as usize % LOWER.len()]];
+        if uppercase {
+            alphabet.extend_from_slice(UPPER);
+            required.push(UPPER[random_byte() as usize % UPPER.len()]);
         }
-        out
+        if digits {
+            alphabet.extend_from_slice(DIGITS);
+            required.push(DIGITS[random_byte() as usize % DIGITS.len()]);
+        }
+        if symbols {
+            alphabet.extend_from_slice(SYMBOLS);
+            required.push(SYMBOLS[random_byte() as usize % SYMBOLS.len()]);
+        }
+        let length = length.clamp(8, 128);
+        let mut chars: Vec<u8> = Vec::with_capacity(length);
+        chars.extend_from_slice(&required);
+        while chars.len() < length {
+            chars.push(alphabet[random_byte() as usize % alphabet.len()]);
+        }
+        for index in (1..chars.len()).rev() {
+            let swap = (random_byte() as usize) % (index + 1);
+            chars.swap(index, swap);
+        }
+        chars.into_iter().map(|byte| byte as char).collect()
+    }
+
+    /// Entries whose password is reused by another saved login.
+    pub fn reused_passwords(&self) -> Vec<String> {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for entry in &self.entries {
+            if !entry.password.is_empty() {
+                *counts.entry(entry.password.as_str()).or_insert(0) += 1;
+            }
+        }
+        self.entries
+            .iter()
+            .filter(|entry| counts.get(entry.password.as_str()).copied().unwrap_or(0) > 1)
+            .map(|entry| entry.host.clone())
+            .collect()
+    }
+
+    /// Entries with a weak password (strength score 0 or 1).
+    pub fn weak_entries(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| password_strength(&entry.password).0 <= 1)
+            .map(|entry| entry.host.clone())
+            .collect()
+    }
+
+    /// Entries sharing the same password, grouped for the audit UI.
+    pub fn duplicate_groups(&self) -> Vec<Vec<String>> {
+        let mut groups: std::collections::HashMap<&str, Vec<String>> = std::collections::HashMap::new();
+        for entry in &self.entries {
+            if !entry.password.is_empty() {
+                groups.entry(entry.password.as_str()).or_default().push(entry.host.clone());
+            }
+        }
+        groups.into_values().filter(|group| group.len() > 1).collect()
     }
 
     pub fn for_host(&self, host: &str) -> Vec<PasswordEntry> {
@@ -656,13 +856,72 @@ pub fn password_strength(password: &str) -> (u8, &'static str) {
     (score, label)
 }
 
-/// RFC 6238 TOTP (HMAC-SHA1, 6 digits, 30-second step).
-pub fn totp_code(secret: &str, unix_time: u64) -> Option<(String, u64)> {
-    let key = base32_decode(secret)?;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TotpParams {
+    pub secret: String,
+    pub digits: u32,
+    pub period: u64,
+    pub issuer: String,
+    pub account: String,
+}
+
+/// Parse either a raw base32 secret or a full `otpauth://totp/...` URI.
+pub fn parse_totp(input: &str) -> Option<TotpParams> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.to_ascii_lowercase().starts_with("otpauth://") {
+        let parsed = url::Url::parse(trimmed).ok()?;
+        let mut secret = String::new();
+        let mut digits = 6u32;
+        let mut period = 30u64;
+        let mut issuer = String::new();
+        for (key, value) in parsed.query_pairs() {
+            match key.as_ref() {
+                "secret" => secret = value.trim().replace(' ', "").to_ascii_uppercase(),
+                "digits" => digits = value.parse::<u32>().unwrap_or(6).clamp(4, 10),
+                "period" => period = value.parse::<u64>().unwrap_or(30).clamp(10, 120),
+                "issuer" => issuer = value.trim().to_owned(),
+                _ => {},
+            }
+        }
+        if secret.is_empty() {
+            return None;
+        }
+        let account = parsed
+            .path()
+            .trim_start_matches('/')
+            .replace("%20", " ")
+            .trim()
+            .to_owned();
+        if issuer.is_empty() {
+            if let Some((prefix, _)) = account.split_once(':') {
+                issuer = prefix.trim().to_owned();
+            }
+        }
+        return Some(TotpParams { secret, digits, period, issuer, account });
+    }
+    let secret: String = trimmed
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && *ch != '-' && *ch != '=')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if secret.is_empty() || base32_decode(&secret).is_none() {
+        return None;
+    }
+    Some(TotpParams { secret, digits: 6, period: 30, issuer: String::new(), account: String::new() })
+}
+
+/// RFC 6238 TOTP with configurable digits and period (HMAC-SHA1).
+pub fn totp_code_params(params: &TotpParams, unix_time: u64) -> Option<(String, u64)> {
+    let key = base32_decode(&params.secret)?;
     if key.is_empty() {
         return None;
     }
-    let counter = unix_time / 30;
+    let period = params.period.max(1);
+    let digits = params.digits.clamp(4, 10);
+    let counter = unix_time / period;
     let mut msg = [0u8; 8];
     msg.copy_from_slice(&counter.to_be_bytes());
     let hash = hmac_sha1(&key, &msg);
@@ -671,8 +930,85 @@ pub fn totp_code(secret: &str, unix_time: u64) -> Option<(String, u64)> {
         | ((hash[offset + 1] as u32) << 16)
         | ((hash[offset + 2] as u32) << 8)
         | hash[offset + 3] as u32;
-    let code = binary % 1_000_000;
-    Some((format!("{code:06}"), 30 - (unix_time % 30)))
+    let modulo = 10u32.pow(digits);
+    let code = binary % modulo;
+    Some((format!("{code:0width$}", width = digits as usize), period - (unix_time % period)))
+}
+
+/// RFC 6238 TOTP (HMAC-SHA1, 6 digits, 30-second step).
+pub fn totp_code(secret: &str, unix_time: u64) -> Option<(String, u64)> {
+    let params = parse_totp(secret)?;
+    totp_code_params(&params, unix_time)
+}
+
+pub fn totp_uri(secret: &str, account: &str, issuer: &str) -> String {
+    let params = parse_totp(secret).unwrap_or(TotpParams {
+        secret: secret.trim().replace(' ', "").to_ascii_uppercase(),
+        digits: 6,
+        period: 30,
+        issuer: String::new(),
+        account: String::new(),
+    });
+    let label = if params.issuer.is_empty() && params.account.is_empty() {
+        let account = if account.trim().is_empty() { "Waterwolf" } else { account.trim() };
+        let issuer = issuer.trim();
+        if issuer.is_empty() {
+            account.to_owned()
+        } else {
+            format!("{}:{}", issuer, account)
+        }
+    } else if params.issuer.is_empty() {
+        params.account.clone()
+    } else if params.account.is_empty() {
+        params.issuer.clone()
+    } else {
+        format!("{}:{}", params.issuer, params.account)
+    };
+    let mut uri = format!(
+        "otpauth://totp/{}?secret={}&digits={}&period={}",
+        url::form_urlencoded::byte_serialize(label.as_bytes()).collect::<String>(),
+        params.secret,
+        params.digits,
+        params.period
+    );
+    if !issuer.trim().is_empty() {
+        uri.push_str(&format!(
+            "&issuer={}",
+            url::form_urlencoded::byte_serialize(issuer.trim().as_bytes()).collect::<String>()
+        ));
+    } else if !params.issuer.is_empty() {
+        uri.push_str(&format!(
+            "&issuer={}",
+            url::form_urlencoded::byte_serialize(params.issuer.as_bytes()).collect::<String>()
+        ));
+    }
+    uri
+}
+
+/// Render a QR code PNG for an otpauth URI (for scanning in an authenticator).
+pub fn totp_qr_png(uri: &str) -> Option<Vec<u8>> {
+    let code = qrcode::QrCode::new(uri.as_bytes()).ok()?;
+    let width = code.width();
+    let border = 4usize;
+    let scale = 6usize;
+    let side = (width + border * 2) * scale;
+    let mut image = image::GrayImage::from_pixel(side as u32, side as u32, image::Luma([255]));
+    let colors = code.to_colors();
+    for (index, color) in colors.iter().enumerate() {
+        if matches!(color, qrcode::types::Color::Dark) {
+            let x = (index % width) + border;
+            let y = (index / width) + border;
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    image.put_pixel(((x * scale) + dx) as u32, ((y * scale) + dy) as u32, image::Luma([0]));
+                }
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut bytes);
+    image.write_to(&mut cursor, image::ImageFormat::Png).ok()?;
+    Some(bytes)
 }
 
 fn base32_decode(input: &str) -> Option<Vec<u8>> {
@@ -808,11 +1144,97 @@ fn hash_password(password: &str, salt: &str) -> String {
     hex
 }
 
-pub fn has_master_password() -> bool {
-    std::fs::read_to_string(lock_path()).is_ok()
+fn new_salt() -> Vec<u8> {
+    uuid::Uuid::new_v4().as_bytes().to_vec()
 }
 
-pub fn set_master_password(password: &str) -> Result<(), String> {
+fn random_byte() -> u8 {
+    uuid::Uuid::new_v4().into_bytes()[0]
+}
+
+fn parse_vault(plain: &[u8]) -> Result<VaultFile, String> {
+    if let Ok(vault) = serde_json::from_slice::<VaultFile>(plain) {
+        return Ok(vault);
+    }
+    serde_json::from_slice::<Vec<PasswordEntry>>(plain)
+        .map(|entries| VaultFile { entries, autofill: Vec::new() })
+        .map_err(|err| format!("повреждено хранилище паролей: {err}"))
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        let digest = Sha256::digest(key);
+        block[..32].copy_from_slice(&digest);
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    for byte in &block {
+        inner.update([byte ^ 0x36]);
+    }
+    inner.update(data);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    for byte in &block {
+        outer.update([byte ^ 0x5c]);
+    }
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+fn derive_key(password: &str, salt: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(32);
+    let mut block_index = 1u32;
+    while out.len() < 32 {
+        let mut data = Vec::with_capacity(salt.len() + 4);
+        data.extend_from_slice(salt);
+        data.extend_from_slice(&block_index.to_be_bytes());
+        let mut u = hmac_sha256(password.as_bytes(), &data);
+        let mut t = u;
+        for _ in 1..KDF_ITERATIONS {
+            u = hmac_sha256(password.as_bytes(), &u);
+            for (a, b) in t.iter_mut().zip(u.iter()) {
+                *a ^= *b;
+            }
+        }
+        out.extend_from_slice(&t);
+        block_index += 1;
+    }
+    out.truncate(32);
+    Ok(out)
+}
+
+fn encrypt_v2(key: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Key, Nonce};
+    if key.len() != 32 {
+        return None;
+    }
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let nonce_bytes = uuid::Uuid::new_v4().into_bytes();
+    let nonce = Nonce::from_slice(&nonce_bytes[..12]);
+    let encrypted = cipher.encrypt(nonce, plain).ok()?;
+    let mut out = Vec::with_capacity(12 + encrypted.len());
+    out.extend_from_slice(&nonce_bytes[..12]);
+    out.extend_from_slice(&encrypted);
+    Some(out)
+}
+
+fn decrypt_v2(key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Key, Nonce};
+    if key.len() != 32 || data.len() <= 12 {
+        return Err("повреждён зашифрованный файл".to_owned());
+    }
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    cipher
+        .decrypt(Nonce::from_slice(&data[..12]), &data[12..])
+        .map_err(|_| "Неверный мастер-пароль или повреждённое хранилище".to_owned())
+}
+
+fn write_lock_file(password: &str) -> Result<(), String> {
     let password = password.trim();
     if password.len() < 4 {
         return Err("Мастер-пароль должен быть не короче 4 символов".to_owned());
@@ -823,12 +1245,24 @@ pub fn set_master_password(password: &str) -> Result<(), String> {
     std::fs::write(lock_path(), body).map_err(|err| format!("Не удалось сохранить мастер-пароль: {err}"))
 }
 
-pub fn clear_master_password() -> Result<(), String> {
+fn remove_lock_file() -> Result<(), String> {
     match std::fs::remove_file(lock_path()) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(format!("Не удалось удалить мастер-пароль: {err}")),
     }
+}
+
+pub fn has_master_password() -> bool {
+    std::fs::read_to_string(lock_path()).is_ok()
+}
+
+pub fn set_master_password(password: &str) -> Result<(), String> {
+    write_lock_file(password)
+}
+
+pub fn clear_master_password() -> Result<(), String> {
+    remove_lock_file()
 }
 
 pub fn verify_master_password(password: &str) -> bool {

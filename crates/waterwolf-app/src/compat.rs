@@ -571,10 +571,274 @@ pub fn document_start_script(settings: &crate::settings::Settings) -> String {
     push_wrapped(&mut script, FIND_SCRIPT);
     push_wrapped(&mut script, VOLUME_SCRIPT);
     push_wrapped(&mut script, OPEN_NEW_IN_CURRENT_SCRIPT);
+    push_wrapped(&mut script, PIP_HELPER_SCRIPT);
     if std::env::var_os("WATERWOLF_FPS_LOG").is_some() {
         push_wrapped(&mut script, FPS_LOG_SCRIPT);
     }
     script
+}
+
+fn site_exceptions_script(settings: &crate::settings::Settings) -> String {
+    let mut map = serde_json::Map::new();
+    for item in &settings.site_exceptions {
+        map.insert(
+            item.host.clone(),
+            serde_json::json!({
+                "https_only": item.https_only,
+                "fingerprint": item.fingerprint,
+                "cookie_banner": item.cookie_banner,
+                "autoplay": item.autoplay,
+                "adblock_cosmetic": item.adblock_cosmetic,
+                "safe_browsing": item.safe_browsing,
+            }),
+        );
+    }
+    let data = serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_owned());
+    format!(
+        "window.__wwSiteExceptions = {data};\nwindow.__wwSiteExempt = function(flag){{try{{var h=(location.hostname||'').toLowerCase().replace(/^www\\./,'');var list=window.__wwSiteExceptions||{{}};var cur=h;while(cur){{if(list[cur]&&list[cur][flag])return true;var i=cur.indexOf('.');if(i<0)break;cur=cur.slice(i+1);}}return false;}}catch(e){{return false;}}}};\n"
+    )
+}
+
+const AUTOPLAY_SCRIPT: &str = r#"(function () {
+  if (window.top !== window) return;
+  if (window.__wwAutoplaySet) { window.__wwAutoplaySet(true); return; }
+  var enabled = true;
+  var pending = [];
+  window.__wwAutoplaySet = function (value) { enabled = value; if (!value) { pending = []; } };
+  function allowed() {
+    if (!enabled) return true;
+    if (window.__wwSiteExempt && window.__wwSiteExempt('autoplay')) return true;
+    try { if (navigator.userActivation && navigator.userActivation.hasBeenActive) return true; } catch (e) {}
+    return false;
+  }
+  document.addEventListener('play', function (e) {
+    var el = e.target;
+    if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+    if (allowed()) return;
+    try { el.pause(); } catch (err) {}
+    if (pending.indexOf(el) < 0) pending.push(el);
+  }, true);
+  function unlock() {
+    if (!pending.length) return;
+    var list = pending.slice();
+    pending = [];
+    for (var i = 0; i < list.length; i++) {
+      try { if (list[i].isConnected) list[i].play().catch(function () {}); } catch (e) {}
+    }
+  }
+  document.addEventListener('pointerdown', unlock, true);
+  document.addEventListener('keydown', unlock, true);
+  document.addEventListener('touchstart', unlock, true);
+})();"#;
+
+const MOUSE_GESTURES_SCRIPT: &str = r#"(function () {
+  if (window.top !== window) return;
+  if (window.__wwGesturesSet) { window.__wwGesturesSet(true); return; }
+  var enabled = true;
+  window.__wwGesturesSet = function (value) { enabled = value; };
+  var start = null;
+  var moved = false;
+  var trail = null;
+  function send(action) {
+    try {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({ ww: 'gesture', action: action }));
+      }
+    } catch (e) {}
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (!enabled || e.button !== 2) return;
+    start = { x: e.clientX, y: e.clientY };
+    moved = false;
+  }, true);
+  document.addEventListener('mousemove', function (e) {
+    if (!start) return;
+    var dx = e.clientX - start.x;
+    var dy = e.clientY - start.y;
+    if (Math.abs(dx) > 18 || Math.abs(dy) > 18) moved = true;
+    if (moved) {
+      if (!trail) {
+        trail = document.createElement('div');
+        trail.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;width:10px;height:10px;border-radius:50%;background:rgba(77,163,255,.85);box-shadow:0 0 8px rgba(0,0,0,.5);display:none;';
+        (document.documentElement || document.body).appendChild(trail);
+      }
+      trail.style.display = 'block';
+      trail.style.left = (e.clientX - 5) + 'px';
+      trail.style.top = (e.clientY - 5) + 'px';
+    }
+  }, true);
+  document.addEventListener('mouseup', function (e) {
+    if (!start) return;
+    var dx = e.clientX - start.x;
+    var dy = e.clientY - start.y;
+    var wasMoved = moved;
+    start = null;
+    moved = false;
+    if (trail) trail.style.display = 'none';
+    if (!wasMoved) return;
+    var action = '';
+    if (Math.abs(dx) > Math.abs(dy)) {
+      action = dx < 0 ? 'back' : 'forward';
+    } else {
+      action = dy < 0 ? 'new-tab' : 'reload';
+    }
+    if (action) {
+      try { e.preventDefault(); e.stopPropagation(); } catch (err) {}
+      send(action);
+    }
+  }, true);
+  document.addEventListener('contextmenu', function (e) {
+    if (enabled && moved) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+})();"#;
+
+const PIP_HELPER_SCRIPT: &str = r#"(function () {
+  if (window.top !== window) return;
+  if (window.__wwPipPick) return;
+  var picker = null;
+  function closePicker() {
+    if (picker && picker.parentNode) picker.parentNode.removeChild(picker);
+    picker = null;
+  }
+  function request(video) {
+    try {
+      if (document.pictureInPictureElement === video) { document.exitPictureInPicture().catch(function () {}); return; }
+      if (typeof video.requestPictureInPicture === 'function') {
+        video.requestPictureInPicture().catch(function (e) {
+          console.warn('waterwolf PiP failed: ' + (e && e.message ? e.message : e));
+        });
+      }
+    } catch (e) {}
+  }
+  window.__wwPipPick = function () {
+    if (document.pictureInPictureElement) { document.exitPictureInPicture().catch(function () {}); return; }
+    var videos = Array.prototype.slice.call(document.querySelectorAll('video')).filter(function (v) {
+      return v.readyState > 0 && (v.videoWidth > 0 || v.currentSrc || v.src);
+    });
+    if (!videos.length) { console.warn('waterwolf PiP: no video on page'); return; }
+    if (videos.length === 1) { request(videos[0]); return; }
+    closePicker();
+    picker = document.createElement('div');
+    picker.id = '__ww_pip_picker';
+    picker.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font:14px system-ui,sans-serif;';
+    var panel = document.createElement('div');
+    panel.style.cssText = 'background:#1b1f27;color:#e8eaed;border-radius:10px;padding:14px;min-width:280px;max-width:80vw;max-height:80vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.5);';
+    var title = document.createElement('div');
+    title.textContent = 'Выберите видео для картинки в картинке';
+    title.style.cssText = 'font-weight:600;margin-bottom:10px;';
+    panel.appendChild(title);
+    videos.forEach(function (v, index) {
+      var btn = document.createElement('button');
+      btn.textContent = 'Видео ' + (index + 1) + (v.title ? ' — ' + v.title : '') + (v.duration ? ' (' + Math.round(v.duration) + ' с)' : '');
+      btn.style.cssText = 'display:block;width:100%;text-align:left;margin:4px 0;padding:9px 10px;border:1px solid #3a4250;border-radius:6px;background:#252b35;color:#e8eaed;cursor:pointer;';
+      btn.addEventListener('click', function (e) { e.stopPropagation(); closePicker(); request(v); });
+      panel.appendChild(btn);
+    });
+    var cancel = document.createElement('button');
+    cancel.textContent = 'Отмена';
+    cancel.style.cssText = 'margin-top:8px;padding:7px 12px;border:1px solid #3a4250;border-radius:6px;background:transparent;color:#aab2bf;cursor:pointer;';
+    cancel.addEventListener('click', function (e) { e.stopPropagation(); closePicker(); });
+    panel.appendChild(cancel);
+    picker.addEventListener('click', function (e) { if (e.target === picker) closePicker(); });
+    picker.appendChild(panel);
+    (document.documentElement || document.body).appendChild(picker);
+  };
+  document.addEventListener('mouseover', function (e) {
+    var v = e.target;
+    if (!v || v.tagName !== 'VIDEO' || typeof v.requestPictureInPicture !== 'function') return;
+    var btn = document.getElementById('__ww_pip_hover_btn');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = '__ww_pip_hover_btn';
+      btn.textContent = 'PiP';
+      btn.title = 'Картинка в картинке';
+      btn.style.cssText = 'position:fixed;z-index:2147483646;padding:4px 8px;border:0;border-radius:4px;background:rgba(20,24,32,.82);color:#fff;font:12px system-ui,sans-serif;cursor:pointer;display:none;';
+      btn.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); request(v); btn.style.display = 'none'; });
+      btn.addEventListener('mouseleave', function () { btn.style.display = 'none'; });
+      (document.documentElement || document.body).appendChild(btn);
+    }
+    try {
+      var r = v.getBoundingClientRect();
+      btn.style.left = Math.max(4, r.left + 8) + 'px';
+      btn.style.top = Math.max(4, r.top + 8) + 'px';
+      btn.style.display = 'block';
+      v.addEventListener('mouseleave', function () { btn.style.display = 'none'; }, { once: true });
+    } catch (err) {}
+  }, true);
+})();"#;
+
+/// Interactive element picker used by the adblock zapper. Clicking an element
+/// posts its CSS selector back to the host; Escape cancels.
+pub fn element_picker_script() -> &'static str {
+    r#"(function () {
+  if (window.top !== window) return;
+  if (window.__wwPickerActive) return;
+  window.__wwPickerActive = true;
+  var box = document.createElement('div');
+  box.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #ff5a5f;background:rgba(255,90,95,.16);display:none;box-sizing:border-box;';
+  (document.documentElement || document.body).appendChild(box);
+  var current = null;
+  function selectorFor(el) {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) return '#' + CSS.escape(el.id);
+    var parts = [];
+    var node = el;
+    var depth = 0;
+    while (node && node.nodeType === 1 && node !== document.documentElement && depth < 8) {
+      var part = node.tagName.toLowerCase();
+      if (node.id) { part = '#' + CSS.escape(node.id); parts.unshift(part); break; }
+      var cls = (typeof node.className === 'string' ? node.className : '').trim().split(/\s+/).filter(Boolean).slice(0, 3);
+      if (cls.length) part += '.' + cls.map(function (c) { return CSS.escape(c); }).join('.');
+      var parent = node.parentElement;
+      if (parent) {
+        var same = Array.prototype.filter.call(parent.children, function (c) { return c.tagName === node.tagName; });
+        if (same.length > 1) part += ':nth-of-type(' + (same.indexOf(node) + 1) + ')';
+      }
+      parts.unshift(part);
+      node = node.parentElement;
+      depth++;
+    }
+    return parts.join(' > ');
+  }
+  function cleanup() {
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.__wwPickerActive = false;
+    if (box.parentNode) box.parentNode.removeChild(box);
+  }
+  function send(selector, cancel) {
+    try {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({ ww: 'zapper', selector: selector || '', cancel: !!cancel, host: location.hostname }));
+      }
+    } catch (e) {}
+  }
+  function onMove(e) {
+    var el = e.target;
+    if (!el || el.nodeType !== 1) return;
+    current = el;
+    var r = el.getBoundingClientRect();
+    box.style.display = 'block';
+    box.style.left = r.left + 'px';
+    box.style.top = r.top + 'px';
+    box.style.width = r.width + 'px';
+    box.style.height = r.height + 'px';
+  }
+  function onClick(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var selector = selectorFor(current || e.target);
+    cleanup();
+    send(selector, false);
+  }
+  function onKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cleanup(); send('', true); }
+  }
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('keydown', onKey, true);
+})();"#
 }
 
 /// Settings-dependent script registered through WebView2 document-start
@@ -583,6 +847,7 @@ pub fn document_start_script(settings: &crate::settings::Settings) -> String {
 /// recreating the WebView.
 pub fn dynamic_script(settings: &crate::settings::Settings) -> String {
     let mut script = String::new();
+    script.push_str(&site_exceptions_script(settings));
     script.push_str("window.__wwSpellcheck = ");
     script.push_str(if settings.spellcheck_enabled { "true" } else { "false" });
     script.push_str(";\nwindow.__wwSpellcheckLangs = ");
@@ -607,6 +872,12 @@ pub fn dynamic_script(settings: &crate::settings::Settings) -> String {
     }
     if settings.fingerprint_protection {
         push_wrapped(&mut script, FINGERPRINT_SCRIPT);
+    }
+    if settings.autoplay_blocked {
+        push_wrapped(&mut script, AUTOPLAY_SCRIPT);
+    }
+    if settings.mouse_gestures {
+        push_wrapped(&mut script, MOUSE_GESTURES_SCRIPT);
     }
     push_wrapped(&mut script, DIRTY_SCRIPT);
     if settings.caret_browsing {
@@ -634,6 +905,7 @@ fn style_script(css_json: &str) -> String {
 /// Runtime part of `dynamic_script` applied to the already loaded document.
 pub fn dynamic_runtime_script(settings: &crate::settings::Settings) -> String {
     let mut script = String::new();
+    script.push_str(&site_exceptions_script(settings));
     script.push_str("window.__wwSpellcheck = ");
     script.push_str(if settings.spellcheck_enabled { "true" } else { "false" });
     script.push_str(";\nwindow.__wwSpellcheckLangs = ");
@@ -659,6 +931,16 @@ pub fn dynamic_runtime_script(settings: &crate::settings::Settings) -> String {
     }
     if settings.fingerprint_protection {
         push_wrapped(&mut script, FINGERPRINT_SCRIPT);
+    }
+    if settings.autoplay_blocked {
+        push_wrapped(&mut script, AUTOPLAY_SCRIPT);
+    } else {
+        script.push_str("if (window.__wwAutoplaySet) window.__wwAutoplaySet(false);\n");
+    }
+    if settings.mouse_gestures {
+        push_wrapped(&mut script, MOUSE_GESTURES_SCRIPT);
+    } else {
+        script.push_str("if (window.__wwGesturesSet) window.__wwGesturesSet(false);\n");
     }
     push_wrapped(&mut script, DIRTY_SCRIPT);
     if settings.caret_browsing {
@@ -915,6 +1197,7 @@ const LOGIN_CAPTURE_SCRIPT: &str = r#"(function () {
 })();"#;
 
 const COSMETIC_SCRIPT: &str = r#"(function () {
+  if (window.__wwSiteExempt && window.__wwSiteExempt('adblock_cosmetic')) return;
   var rules = __WW_COSMETIC_RULES__;
   if (!rules || !rules.length) return;
   var host = (location.hostname || '').toLowerCase().replace(/\.$/, '');
@@ -972,6 +1255,7 @@ const DIRTY_SCRIPT: &str = r#"(function () {
 })();"#;
 
 const COOKIE_BANNER_SCRIPT: &str = r#"(function () {
+  if (window.__wwSiteExempt && window.__wwSiteExempt('cookie_banner')) return;
   var selectors = [
     '#cookie-banner', '#cookie-notice', '#cookie-consent', '#cookieConsent', '#cookieConsentBanner',
     '.cookie-banner', '.cookie-notice', '.cookie-consent', '.cookie-consent-banner', '.cookie-popup',
@@ -997,6 +1281,7 @@ const COOKIE_BANNER_SCRIPT: &str = r#"(function () {
 })();"#;
 
 const FINGERPRINT_SCRIPT: &str = r#"(function () {
+  if (window.__wwSiteExempt && window.__wwSiteExempt('fingerprint')) return;
   try {
     var seed = 0x9e3779b9;
     function noise() {
@@ -1067,19 +1352,20 @@ pub fn reader_script() -> &'static str {
 })();"#
 }
 
-/// Request Picture-in-Picture for the first playing video on the page.
+/// Show the in-page video picker (or toggle PiP when one video is playing).
 pub fn pip_script() -> &'static str {
     r#"(function () {
+  if (typeof window.__wwPipPick === 'function') {
+    window.__wwPipPick();
+    return;
+  }
   var videos = document.querySelectorAll('video');
-  for (var i = 0; i < videos.length; i++) {
-    var video = videos[i];
-    if (document.pictureInPictureElement === video) {
+  for (var j = 0; j < videos.length; j++) {
+    var v = videos[j];
+    if (document.pictureInPictureElement === v) {
       document.exitPictureInPicture().catch(function () {});
       return;
     }
-  }
-  for (var j = 0; j < videos.length; j++) {
-    var v = videos[j];
     if (typeof v.requestPictureInPicture === 'function') {
       v.requestPictureInPicture().catch(function () {});
       return;

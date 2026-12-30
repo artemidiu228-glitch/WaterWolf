@@ -3,6 +3,28 @@
 
 #[cfg(target_os = "windows")]
 pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec<u8>, String> {
+    http_get_with_headers(url, accept, max_bytes, &[])
+}
+
+#[cfg(target_os = "windows")]
+pub fn http_get_with_headers(
+    url: &str,
+    accept: Option<&str>,
+    max_bytes: usize,
+    extra_headers: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
+    let mut header_text = String::new();
+    if let Some(accept) = accept {
+        header_text.push_str(&format!("Accept: {accept}\r\n"));
+    }
+    for (name, value) in extra_headers {
+        header_text.push_str(&format!("{name}: {value}\r\n"));
+    }
+    http_get_inner(url, &header_text, max_bytes)
+}
+
+#[cfg(target_os = "windows")]
+fn http_get_inner(url: &str, header_text: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
 
@@ -96,7 +118,11 @@ pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec
     let host_w = wide(&host);
     let verb = wide("GET");
     let object_w = wide(&object);
-    let headers = accept.map(|value| wide(&format!("Accept: {value}\r\n")));
+    let headers = if header_text.is_empty() {
+        None
+    } else {
+        Some(wide(header_text))
+    };
 
     unsafe {
         let mut session = WinHttpOpen(
@@ -202,6 +228,16 @@ pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec
 
 #[cfg(target_os = "macos")]
 pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec<u8>, String> {
+    http_get_with_headers(url, accept, max_bytes, &[])
+}
+
+#[cfg(target_os = "macos")]
+pub fn http_get_with_headers(
+    url: &str,
+    accept: Option<&str>,
+    max_bytes: usize,
+    extra_headers: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     use std::process::Command;
     let mut command = Command::new("/usr/bin/curl");
     command.args([
@@ -217,6 +253,9 @@ pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec
     ]);
     if let Some(accept) = accept {
         command.args(["-H", &format!("Accept: {accept}")]);
+    }
+    for (name, value) in extra_headers {
+        command.args(["-H", &format!("{name}: {value}")]);
     }
     command.arg("--").arg(url);
     let output = command
@@ -238,5 +277,15 @@ pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn http_get(_url: &str, _accept: Option<&str>, _max_bytes: usize) -> Result<Vec<u8>, String> {
+    Err("сетевые запросы доступны только в Windows- и macOS-сборках".to_owned())
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn http_get_with_headers(
+    _url: &str,
+    _accept: Option<&str>,
+    _max_bytes: usize,
+    _extra_headers: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
     Err("сетевые запросы доступны только в Windows- и macOS-сборках".to_owned())
 }

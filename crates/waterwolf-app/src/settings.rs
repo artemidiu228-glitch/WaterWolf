@@ -32,7 +32,76 @@ pub struct SearchEngineDef {
     #[serde(default)]
     pub keyword: String,
     pub template: String,
+    #[serde(default)]
+    pub suggest_template: String,
 }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SiteException {
+    pub host: String,
+    /// Disable HTTPS-only redirects for this host.
+    #[serde(default)]
+    pub https_only: bool,
+    /// Disable fingerprint protection for this host.
+    #[serde(default)]
+    pub fingerprint: bool,
+    /// Disable cookie-banner hiding for this host.
+    #[serde(default)]
+    pub cookie_banner: bool,
+    /// Disable autoplay blocking for this host.
+    #[serde(default)]
+    pub autoplay: bool,
+    /// Disable cosmetic adblocking for this host.
+    #[serde(default)]
+    pub adblock_cosmetic: bool,
+    /// Skip safe-browsing checks for this host.
+    #[serde(default)]
+    pub safe_browsing: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TabGroupDef {
+    pub name: String,
+    #[serde(default = "default_group_color")]
+    pub color: String,
+    #[serde(default)]
+    pub collapsed: bool,
+}
+
+fn default_group_color() -> String {
+    "#4da3ff".to_owned()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShortcutBinding {
+    pub action: String,
+    pub keys: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MonitorScale {
+    pub monitor: String,
+    pub scale: String,
+}
+
+pub const SHORTCUT_ACTIONS: [(&str, &str, &str); 16] = [
+    ("new-tab", "Новая вкладка", "Ctrl+T"),
+    ("new-private", "Приватная вкладка", "Ctrl+Shift+P"),
+    ("close-tab", "Закрыть вкладку", "Ctrl+W"),
+    ("restore-tab", "Вернуть вкладку", "Ctrl+Shift+T"),
+    ("next-tab", "Следующая вкладка", "Ctrl+Tab"),
+    ("prev-tab", "Предыдущая вкладка", "Ctrl+Shift+Tab"),
+    ("focus-address", "Адресная строка", "Ctrl+L"),
+    ("find", "Найти на странице", "Ctrl+F"),
+    ("bookmark", "Добавить в закладки", "Ctrl+D"),
+    ("history", "История", "Ctrl+H"),
+    ("downloads", "Загрузки", "Ctrl+J"),
+    ("bookmarks", "Закладки", "Ctrl+Shift+O"),
+    ("print", "Печать", "Ctrl+P"),
+    ("reload", "Обновить", "F5"),
+    ("zoom-in", "Увеличить", "Ctrl++"),
+    ("zoom-out", "Уменьшить", "Ctrl+-"),
+];
 
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://duckduckgo.com/?q=%s";
 pub const DEFAULT_SEARCH_NAME: &str = "DuckDuckGo";
@@ -245,9 +314,83 @@ pub struct Settings {
     /// File extensions opened automatically after download (comma-separated).
     #[serde(default)]
     pub auto_open_downloads: String,
-    /// Remote debugging port (0 = disabled, applied on next launch).
+    /// Remote debugging port (0 = disabled).
     #[serde(default)]
     pub remote_debugging_port: u16,
+
+    // ── Added in 0.9.0 ────────────────────────────────────────────────────
+    /// Show search suggestions from the active search engine.
+    #[serde(default = "default_true")]
+    pub search_suggestions_enabled: bool,
+    /// Per-site exceptions for HTTPS-only, fingerprinting, cookie banners,
+    /// autoplay blocking, cosmetic filtering and safe browsing.
+    #[serde(default)]
+    pub site_exceptions: Vec<SiteException>,
+    /// Auto-install downloaded updates and exit after verification.
+    #[serde(default = "default_true")]
+    pub auto_update_install: bool,
+    /// Verify the installer SHA-256 against the release checksum asset.
+    #[serde(default = "default_true")]
+    pub update_verify_checksum: bool,
+    /// Lock the password vault after this many minutes of inactivity (0 = off).
+    #[serde(default = "default_lock_minutes")]
+    pub auto_lock_minutes: u32,
+    /// Number of old passwords kept per entry.
+    #[serde(default = "default_history_limit")]
+    pub password_history_limit: u32,
+    /// Optional HaveIBeenPwned API key for email breach checks.
+    #[serde(default)]
+    pub hibp_api_key: String,
+    /// Proxy PAC URL (used when proxy mode is "pac").
+    #[serde(default)]
+    pub proxy_pac_url: String,
+    #[serde(default)]
+    pub proxy_username: String,
+    #[serde(default)]
+    pub proxy_password: String,
+    /// Default target language for in-place translation.
+    #[serde(default = "default_translate_language")]
+    pub translate_language: String,
+    /// Last successful safe-browsing list refresh.
+    #[serde(default)]
+    pub safe_browsing_updated: u64,
+    /// Automatically check userscript/style @updateURL entries.
+    #[serde(default = "default_true")]
+    pub userscripts_auto_update: bool,
+    #[serde(default)]
+    pub userscripts_last_update: u64,
+    /// Automatically update installed extensions with an update_url.
+    #[serde(default = "default_true")]
+    pub extensions_auto_update: bool,
+    #[serde(default)]
+    pub extensions_last_update: u64,
+    /// Pause all queued downloads.
+    #[serde(default)]
+    pub download_queue_paused: bool,
+    /// Start queued downloads at this local time (HH:MM); empty = immediately.
+    #[serde(default)]
+    pub download_schedule_start: String,
+    /// Comma-separated MIME types opened automatically after download.
+    #[serde(default)]
+    pub download_mime_open: String,
+    /// Keep a request log of blocked ad/tracker requests.
+    #[serde(default = "default_true")]
+    pub adblock_log_enabled: bool,
+    /// Right-button mouse gestures on pages.
+    #[serde(default)]
+    pub mouse_gestures: bool,
+    /// User-defined keyboard shortcut overrides.
+    #[serde(default)]
+    pub shortcut_bindings: Vec<ShortcutBinding>,
+    /// Per-monitor UI scale overrides (monitor name → percent).
+    #[serde(default)]
+    pub monitor_scales: Vec<MonitorScale>,
+    /// Follow Windows high-contrast mode automatically.
+    #[serde(default)]
+    pub auto_high_contrast: bool,
+    /// Custom tab groups with names, colors and collapse state.
+    #[serde(default)]
+    pub tab_groups: Vec<TabGroupDef>,
 }
 
 fn default_template() -> String {
@@ -284,6 +427,18 @@ fn default_ui_language() -> String {
 
 fn default_memory_budget() -> u32 {
     512
+}
+
+fn default_lock_minutes() -> u32 {
+    10
+}
+
+fn default_history_limit() -> u32 {
+    5
+}
+
+fn default_translate_language() -> String {
+    "ru".to_owned()
 }
 
 impl Default for Settings {
@@ -353,6 +508,31 @@ impl Default for Settings {
             auto_update: true,
             auto_open_downloads: String::new(),
             remote_debugging_port: 0,
+            search_suggestions_enabled: true,
+            site_exceptions: Vec::new(),
+            auto_update_install: true,
+            update_verify_checksum: true,
+            auto_lock_minutes: default_lock_minutes(),
+            password_history_limit: default_history_limit(),
+            hibp_api_key: String::new(),
+            proxy_pac_url: String::new(),
+            proxy_username: String::new(),
+            proxy_password: String::new(),
+            translate_language: default_translate_language(),
+            safe_browsing_updated: 0,
+            userscripts_auto_update: true,
+            userscripts_last_update: 0,
+            extensions_auto_update: true,
+            extensions_last_update: 0,
+            download_queue_paused: false,
+            download_schedule_start: String::new(),
+            download_mime_open: String::new(),
+            adblock_log_enabled: true,
+            mouse_gestures: false,
+            shortcut_bindings: Vec::new(),
+            monitor_scales: Vec::new(),
+            auto_high_contrast: false,
+            tab_groups: Vec::new(),
         }
     }
 }
@@ -416,10 +596,29 @@ impl Settings {
         if settings.min_font_size > 32 {
             settings.min_font_size = 0;
         }
-        if !matches!(settings.proxy_mode.as_str(), "system" | "direct" | "manual") {
+        if !matches!(settings.proxy_mode.as_str(), "system" | "direct" | "manual" | "pac") {
             settings.proxy_mode = "system".to_owned();
         }
         settings.remote_debugging_port = settings.remote_debugging_port.min(65535);
+        settings.auto_lock_minutes = settings.auto_lock_minutes.min(240);
+        settings.password_history_limit = settings.password_history_limit.min(20);
+        if !matches!(settings.translate_language.as_str(), "ru" | "en" | "de" | "fr" | "es" | "it" | "pt" | "zh" | "ja" | "tr" | "uk") {
+            settings.translate_language = default_translate_language();
+        }
+        let schedule = settings.download_schedule_start.trim().to_owned();
+        if !schedule.is_empty() {
+            let valid = schedule.len() == 5
+                && schedule.as_bytes()[2] == b':'
+                && schedule[..2].parse::<u32>().map(|h| h < 24).unwrap_or(false)
+                && schedule[3..].parse::<u32>().map(|m| m < 60).unwrap_or(false);
+            settings.download_schedule_start = if valid { schedule } else { String::new() };
+        }
+        settings.site_exceptions.retain(|item| !item.host.trim().is_empty());
+        for item in &mut settings.site_exceptions {
+            item.host = crate::permissions::normalize_host(&item.host);
+        }
+        settings.site_exceptions.sort_by(|a, b| a.host.cmp(&b.host));
+        settings.site_exceptions.dedup_by(|a, b| a.host == b.host);
         settings
     }
 
@@ -708,12 +907,177 @@ impl Settings {
 
     pub fn set_proxy(&mut self, mode: &str, server: &str, bypass: &str) {
         self.proxy_mode = match mode {
-            "direct" | "manual" => mode.to_owned(),
+            "direct" | "manual" | "pac" => mode.to_owned(),
             _ => "system".to_owned(),
         };
         self.proxy_server = server.trim().to_owned();
         self.proxy_bypass = bypass.trim().to_owned();
         self.save();
+    }
+
+    pub fn exception(&self, host: &str) -> Option<&SiteException> {
+        let host = crate::permissions::normalize_host(host);
+        self.site_exceptions.iter().find(|item| item.host == host)
+    }
+
+    pub fn exception_mut(&mut self, host: &str) -> &mut SiteException {
+        let host = crate::permissions::normalize_host(host);
+        if let Some(index) = self.site_exceptions.iter().position(|item| item.host == host) {
+            return &mut self.site_exceptions[index];
+        }
+        self.site_exceptions.push(SiteException { host, ..Default::default() });
+        self.site_exceptions.last_mut().expect("just pushed")
+    }
+
+    pub fn set_exception_flag(&mut self, host: &str, flag: &str, disabled: bool) {
+        let normalized = crate::permissions::normalize_host(host);
+        if normalized.is_empty() {
+            return;
+        }
+        let item = self.exception_mut(&normalized);
+        match flag {
+            "https_only" => item.https_only = disabled,
+            "fingerprint" => item.fingerprint = disabled,
+            "cookie_banner" => item.cookie_banner = disabled,
+            "autoplay" => item.autoplay = disabled,
+            "adblock_cosmetic" => item.adblock_cosmetic = disabled,
+            "safe_browsing" => item.safe_browsing = disabled,
+            _ => {},
+        }
+        let empty = self
+            .site_exceptions
+            .iter()
+            .find(|entry| entry.host == normalized)
+            .is_some_and(|entry| {
+                !entry.https_only
+                    && !entry.fingerprint
+                    && !entry.cookie_banner
+                    && !entry.autoplay
+                    && !entry.adblock_cosmetic
+                    && !entry.safe_browsing
+            });
+        if empty {
+            self.site_exceptions.retain(|entry| entry.host != normalized);
+        }
+        self.save();
+    }
+
+    pub fn is_exempt(&self, host: &str, flag: &str) -> bool {
+        let Some(item) = self.exception(host) else { return false; };
+        match flag {
+            "https_only" => item.https_only,
+            "fingerprint" => item.fingerprint,
+            "cookie_banner" => item.cookie_banner,
+            "autoplay" => item.autoplay,
+            "adblock_cosmetic" => item.adblock_cosmetic,
+            "safe_browsing" => item.safe_browsing,
+            _ => false,
+        }
+    }
+
+    /// Find a keyboard shortcut override (normalized key spec) for an action.
+    pub fn shortcut_for(&self, action: &str) -> Option<&str> {
+        self.shortcut_bindings
+            .iter()
+            .find(|binding| binding.action == action && !binding.keys.trim().is_empty())
+            .map(|binding| binding.keys.trim())
+    }
+
+    pub fn set_shortcut(&mut self, action: &str, keys: &str) {
+        let keys = keys.trim().to_owned();
+        if keys.is_empty() {
+            self.shortcut_bindings.retain(|binding| binding.action != action);
+        } else if let Some(binding) = self.shortcut_bindings.iter_mut().find(|binding| binding.action == action) {
+            binding.keys = keys;
+        } else {
+            self.shortcut_bindings.push(ShortcutBinding { action: action.to_owned(), keys });
+        }
+        self.save();
+    }
+
+    pub fn set_proxy_auth(&mut self, pac_url: &str, username: &str, password: &str) {
+        self.proxy_pac_url = pac_url.trim().to_owned();
+        self.proxy_username = username.trim().to_owned();
+        self.proxy_password = password.to_owned();
+        self.save();
+    }
+
+    pub fn set_auto_lock_minutes(&mut self, minutes: u32) {
+        self.auto_lock_minutes = minutes.min(240);
+        self.save();
+    }
+
+    pub fn set_auto_update_install(&mut self, enabled: bool) {
+        self.auto_update_install = enabled;
+        self.save();
+    }
+
+    pub fn set_search_suggestions_enabled(&mut self, enabled: bool) {
+        self.search_suggestions_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_translate_language(&mut self, language: &str) {
+        self.translate_language = if matches!(language, "ru" | "en" | "de" | "fr" | "es" | "it" | "pt" | "zh" | "ja" | "tr" | "uk") {
+            language.to_owned()
+        } else {
+            default_translate_language()
+        };
+        self.save();
+    }
+
+    pub fn set_download_queue_paused(&mut self, paused: bool) {
+        self.download_queue_paused = paused;
+        self.save();
+    }
+
+    pub fn set_download_schedule(&mut self, enabled: bool, start: &str) {
+        let start = start.trim().to_owned();
+        let valid = start.len() == 5
+            && start.as_bytes()[2] == b':'
+            && start[..2].parse::<u32>().map(|h| h < 24).unwrap_or(false)
+            && start[3..].parse::<u32>().map(|m| m < 60).unwrap_or(false);
+        self.download_schedule_start = if enabled && valid { start } else { String::new() };
+        self.save();
+    }
+
+    pub fn set_download_mime_open(&mut self, value: &str) {
+        self.download_mime_open = value.trim().to_owned();
+        self.save();
+    }
+
+    pub fn set_mouse_gestures(&mut self, enabled: bool) {
+        self.mouse_gestures = enabled;
+        self.save();
+    }
+
+    pub fn set_auto_high_contrast(&mut self, enabled: bool) {
+        self.auto_high_contrast = enabled;
+        self.save();
+    }
+
+    pub fn set_monitor_scale(&mut self, monitor: &str, percent: u32) {
+        let monitor = monitor.trim().to_owned();
+        if monitor.is_empty() {
+            return;
+        }
+        let scale = percent.clamp(75, 150);
+        if scale == 100 {
+            self.monitor_scales.retain(|item| item.monitor != monitor);
+        } else if let Some(item) = self.monitor_scales.iter_mut().find(|item| item.monitor == monitor) {
+            item.scale = scale.to_string();
+        } else {
+            self.monitor_scales.push(MonitorScale { monitor, scale: scale.to_string() });
+        }
+        self.save();
+    }
+
+    pub fn monitor_scale(&self, monitor: &str) -> Option<f32> {
+        self.monitor_scales
+            .iter()
+            .find(|item| item.monitor == monitor)
+            .and_then(|item| item.scale.parse::<f32>().ok())
+            .map(|percent| (percent / 100.0).clamp(0.75, 1.5))
     }
 
     pub fn set_webrtc_protected(&mut self, enabled: bool) {

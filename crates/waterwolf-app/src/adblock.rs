@@ -6,9 +6,10 @@
 //! rules in `adblock_custom.txt`, and refresh the EasyList/EasyPrivacy domains
 //! into `adblock_updated.txt`.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 const BLOCKED_DOMAINS: &str = include_str!("adblock_domains.txt");
 
@@ -21,6 +22,43 @@ pub fn record_blocked() {
 
 pub fn blocked_total() -> usize {
     BLOCKED_TOTAL.load(Ordering::Relaxed)
+}
+
+static BLOCK_LOG_ENABLED: AtomicBool = AtomicBool::new(false);
+
+fn block_log() -> &'static Mutex<VecDeque<String>> {
+    static LOG: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+    LOG.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+pub fn set_log_enabled(enabled: bool) {
+    BLOCK_LOG_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn log_blocked(uri: &str) {
+    if !BLOCK_LOG_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(mut log) = block_log().lock() {
+        log.push_front(uri.to_owned());
+        while log.len() > 300 {
+            log.pop_back();
+        }
+    }
+}
+
+pub fn log_entries() -> Vec<String> {
+    block_log()
+        .lock()
+        .map(|log| log.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+pub fn clear_log() {
+    if let Ok(mut log) = block_log().lock() {
+        log.clear();
+    }
 }
 
 /// First-party endpoints that serve ads or tracking pixels on large sites

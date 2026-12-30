@@ -113,6 +113,18 @@ pub fn spawn_download(
     dest: PathBuf,
     wake: egui::Context,
 ) -> DownloadHandle {
+    spawn_download_resume(url, dest, false, wake)
+}
+
+/// Spawn a background download. With `resume = true` an existing partial file
+/// is continued with an HTTP Range request (falling back to a full restart
+/// when the server ignores Range).
+pub fn spawn_download_resume(
+    url: &str,
+    dest: PathBuf,
+    resume: bool,
+    wake: egui::Context,
+) -> DownloadHandle {
     let handle = DownloadHandle {
         received: Arc::new(AtomicU64::new(0)),
         total: Arc::new(AtomicU64::new(0)),
@@ -125,7 +137,7 @@ pub fn spawn_download(
     let _ = std::thread::Builder::new()
         .name("download".into())
         .spawn(move || {
-            let outcome = fetch_to_file(&url, &dest, &worker, &wake);
+            let outcome = fetch_to_file(&url, &dest, &worker, &wake, resume);
             let state = match outcome {
                 Ok(()) => DownloadState::Done,
                 Err(Outcome::Cancelled) => {
@@ -153,6 +165,7 @@ fn fetch_to_file(
     dest: &PathBuf,
     handle: &DownloadHandle,
     wake: &egui::Context,
+    resume: bool,
 ) -> Result<(), Outcome> {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
@@ -249,8 +262,11 @@ fn fetch_to_file(
     let host_w = wide(&host);
     let verb = wide("GET");
     let object_w = wide(&object);
-
-    let mut file = File::create(dest).map_err(|error| Outcome::Failed(format!("не удалось создать файл: {error}")))?;
+    let resume_offset = if resume {
+        std::fs::metadata(dest).map(|meta| meta.len()).unwrap_or(0)
+    } else {
+        0
+    };
 
     unsafe {
         let mut session = WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0);
@@ -275,7 +291,20 @@ fn fetch_to_file(
         }
 
         let mut outcome = Ok(());
-        let sent = WinHttpSendRequest(request, null(), 0, null_mut(), 0, 0, 0) != 0
+        let range_header = if resume_offset > 0 {
+            wide(&format!("Range: bytes={resume_offset}-\r\n"))
+        } else {
+            Vec::new()
+        };
+        let sent = WinHttpSendRequest(
+            request,
+            if range_header.is_empty() { null() } else { range_header.as_ptr() },
+            if range_header.is_empty() { 0 } else { (range_header.len() - 1) as u32 },
+            null_mut(),
+            0,
+            0,
+            0,
+        ) != 0
             && WinHttpReceiveResponse(request, null_mut()) != 0;
         if !sent {
             outcome = Err(Outcome::Failed("сервер не отвечает".to_owned()));
@@ -293,6 +322,19 @@ fn fetch_to_file(
             if queried && !(200..300).contains(&status) {
                 outcome = Err(Outcome::Failed(format!("сервер вернул ошибку HTTP {status}")));
             } else {
+                let mut offset = resume_offset;
+                if status == 200 && offset > 0 {
+                    offset = 0;
+                }
+                let mut file = if offset > 0 {
+                    std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(dest)
+                        .map_err(|error| Outcome::Failed(format!("не удалось открыть файл: {error}")))?
+                } else {
+                    File::create(dest).map_err(|error| Outcome::Failed(format!("не удалось создать файл: {error}")))?
+                };
+                handle.received.store(offset, Ordering::Relaxed);
                 let mut length: u64 = 0;
                 let mut length_len: u32 = std::mem::size_of::<u64>() as u32;
                 if WinHttpQueryHeaders(
@@ -304,8 +346,9 @@ fn fetch_to_file(
                     null_mut(),
                 ) != 0
                 {
-                    handle.total.store(length, Ordering::Relaxed);
+                    handle.total.store(if status == 206 { length + offset } else { length }, Ordering::Relaxed);
                 }
+                let _ = file.flush();
                 let mut last_wake = std::time::Instant::now();
                 loop {
                     if handle.cancel.load(Ordering::Relaxed) {
@@ -346,7 +389,6 @@ fn fetch_to_file(
         WinHttpCloseHandle(request);
         WinHttpCloseHandle(connect);
         WinHttpCloseHandle(session);
-        let _ = file.flush();
         outcome
     }
 }
@@ -357,23 +399,29 @@ fn fetch_to_file(
     dest: &PathBuf,
     handle: &DownloadHandle,
     wake: &egui::Context,
+    resume: bool,
 ) -> Result<(), Outcome> {
     use std::process::{Command, Stdio};
     use std::time::Duration;
+    let mut args: Vec<String> = vec!["-fsSL".to_owned()];
+    if resume && std::fs::metadata(dest).map(|meta| meta.len() > 0).unwrap_or(false) {
+        args.push("-C".to_owned());
+        args.push("-".to_owned());
+    }
+    args.extend([
+            "--connect-timeout".to_owned(),
+            "15".to_owned(),
+            "--retry".to_owned(),
+            "2".to_owned(),
+            "-A".to_owned(),
+            format!("Waterwolf/{}", crate::VERSION),
+            "-o".to_owned(),
+            dest.to_string_lossy().into_owned(),
+            "--".to_owned(),
+            url.to_owned(),
+        ]);
     let mut child = Command::new("/usr/bin/curl")
-        .args([
-            "-fsSL",
-            "--connect-timeout",
-            "15",
-            "--retry",
-            "2",
-            "-A",
-            &format!("Waterwolf/{}", crate::VERSION),
-            "-o",
-            &dest.to_string_lossy(),
-            "--",
-            url,
-        ])
+        .args(&args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -417,6 +465,7 @@ fn fetch_to_file(
     _dest: &PathBuf,
     _handle: &DownloadHandle,
     _wake: &egui::Context,
+    _resume: bool,
 ) -> Result<(), Outcome> {
     Err(Outcome::Failed("загрузки поддерживаются только в Windows- и macOS-сборках".to_owned()))
 }

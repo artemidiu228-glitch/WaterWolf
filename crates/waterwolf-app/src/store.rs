@@ -38,6 +38,9 @@ pub struct Bookmark {
     /// Optional bookmark keyword for omnibox search.
     #[serde(default)]
     pub keyword: String,
+    /// Sort position inside the parent folder.
+    #[serde(default)]
+    pub order: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +66,21 @@ pub struct DownloadEntry {
     pub finished: u64,
     #[serde(default)]
     pub paused: bool,
+    /// Server supports HTTP Range / partial file can be resumed.
+    #[serde(default = "default_true")]
+    pub resumable: bool,
+    #[serde(default)]
+    pub mime: String,
+    /// Unix timestamp before which a queued download should not start (0 = now).
+    #[serde(default)]
+    pub scheduled: u64,
+    /// Paused by the download queue/schedule rather than by the user.
+    #[serde(default)]
+    pub held: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,6 +196,7 @@ impl Store {
             .map(|bookmark| bookmark.id.clone())
             .collect();
         let mut next_id = 1u64;
+        let mut order_by_parent: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
         for bookmark in &mut bookmarks {
             if bookmark.id.is_empty() {
                 let mut id = format!("b{next_id}");
@@ -192,6 +211,13 @@ impl Store {
             if bookmark.folder {
                 bookmark.url.clear();
             }
+            let next_order = order_by_parent.entry(bookmark.parent.clone()).or_insert(0);
+            if bookmark.order == 0 {
+                *next_order += 1;
+                bookmark.order = *next_order;
+            } else {
+                *next_order = (*next_order).max(bookmark.order);
+            }
         }
         let mut downloads: Vec<DownloadEntry> = std::fs::read_to_string(downloads_path())
             .ok()
@@ -199,7 +225,9 @@ impl Store {
             .unwrap_or_default();
         for entry in &mut downloads {
             if entry.state == "active" {
-                entry.state = "cancelled".to_owned();
+                // Keep the journal entry alive so the shell can resume it on startup.
+                entry.state = "active".to_owned();
+                entry.paused = true;
             }
         }
         let quick_links: Vec<QuickLink> = std::fs::read_to_string(quick_links_path())
@@ -321,7 +349,12 @@ impl Store {
             .filter(|bookmark| bookmark.parent == parent)
             .cloned()
             .collect();
-        list.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+        list.sort_by(|a, b| {
+            a.order
+                .cmp(&b.order)
+                .then_with(|| b.folder.cmp(&a.folder))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
         list
     }
 
@@ -339,6 +372,7 @@ impl Store {
         } else {
             parent.to_owned()
         };
+        let order = self.next_bookmark_order(&parent);
         self.bookmarks.push(Bookmark {
             id: id.clone(),
             url: url.to_owned(),
@@ -347,6 +381,7 @@ impl Store {
             parent,
             folder: false,
             keyword: String::new(),
+            order,
         });
         self.bookmarks_dirty = true;
         self.bump();
@@ -360,6 +395,7 @@ impl Store {
         } else {
             parent.to_owned()
         };
+        let order = self.next_bookmark_order(&parent);
         self.bookmarks.push(Bookmark {
             id: id.clone(),
             url: String::new(),
@@ -368,6 +404,7 @@ impl Store {
             parent,
             folder: true,
             keyword: String::new(),
+            order,
         });
         self.bookmarks_dirty = true;
         self.bump();
@@ -377,9 +414,17 @@ impl Store {
     pub fn update_bookmark(&mut self, id: &str, title: &str, url: &str, keyword: &str, parent: &str) {
         let parent_valid = parent.is_empty()
             || (parent != id && self.bookmarks.iter().any(|b| b.folder && b.id == parent));
-        let Some(bookmark) = self.bookmarks.iter_mut().find(|bookmark| bookmark.id == id) else {
+        let Some(index) = self.bookmarks.iter().position(|bookmark| bookmark.id == id) else {
             return;
         };
+        let old_parent = self.bookmarks[index].parent.clone();
+        let moved = parent_valid && old_parent != parent;
+        let order = if moved {
+            Some(self.next_bookmark_order(parent))
+        } else {
+            None
+        };
+        let bookmark = &mut self.bookmarks[index];
         bookmark.title = title.trim().to_owned();
         if !bookmark.folder {
             if !url.trim().is_empty() {
@@ -390,8 +435,21 @@ impl Store {
         if parent_valid {
             bookmark.parent = parent.to_owned();
         }
+        if let Some(order) = order {
+            bookmark.order = order;
+        }
         self.bookmarks_dirty = true;
         self.bump();
+    }
+
+    fn next_bookmark_order(&self, parent: &str) -> u64 {
+        self.bookmarks
+            .iter()
+            .filter(|bookmark| bookmark.parent == parent)
+            .map(|bookmark| bookmark.order)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
     }
 
     pub fn move_bookmark(&mut self, id: &str, parent: &str) {
@@ -400,13 +458,67 @@ impl Store {
         if !parent_valid {
             return;
         }
+        let order = self
+            .bookmarks
+            .iter()
+            .filter(|item| item.parent == parent && item.id != id)
+            .map(|item| item.order)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         if let Some(bookmark) = self.bookmarks.iter_mut().find(|bookmark| bookmark.id == id) {
             if bookmark.parent != parent {
                 bookmark.parent = parent.to_owned();
+                bookmark.order = order;
                 self.bookmarks_dirty = true;
                 self.bump();
             }
         }
+    }
+
+    /// Move a bookmark/folder to a position inside `parent`; `index` is the
+    /// zero-based slot among the parent's children after the move.
+    pub fn reorder_bookmark(&mut self, id: &str, parent: &str, index: usize) {
+        let parent_valid = parent.is_empty()
+            || (parent != id && self.bookmarks.iter().any(|b| b.folder && b.id == parent));
+        if !parent_valid {
+            return;
+        }
+        let mut cursor = parent.to_owned();
+        while !cursor.is_empty() {
+            if cursor == id {
+                return;
+            }
+            cursor = self
+                .bookmarks
+                .iter()
+                .find(|b| b.id == cursor)
+                .map(|b| b.parent.clone())
+                .unwrap_or_default();
+        }
+        let mut children: Vec<String> = self
+            .bookmarks
+            .iter()
+            .filter(|b| b.parent == parent && b.id != id)
+            .map(|b| b.id.clone())
+            .collect();
+        children.sort_by_key(|child| {
+            self.bookmarks
+                .iter()
+                .find(|b| &b.id == child)
+                .map(|b| b.order)
+                .unwrap_or(0)
+        });
+        let slot = index.min(children.len());
+        children.insert(slot, id.to_owned());
+        for (position, child) in children.iter().enumerate() {
+            if let Some(bookmark) = self.bookmarks.iter_mut().find(|b| &b.id == child) {
+                bookmark.parent = parent.to_owned();
+                bookmark.order = (position as u64) + 1;
+            }
+        }
+        self.bookmarks_dirty = true;
+        self.bump();
     }
 
     pub fn remove_bookmark_by_id(&mut self, id: &str) {
@@ -586,6 +698,10 @@ impl Store {
             started,
             finished: 0,
             paused: false,
+            resumable: true,
+            mime: String::new(),
+            scheduled: 0,
+            held: false,
         });
         self.downloads_dirty = true;
         id
