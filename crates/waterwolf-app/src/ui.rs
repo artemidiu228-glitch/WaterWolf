@@ -35,7 +35,7 @@ fn vault_encryption_name() -> &'static str {
     if cfg!(target_os = "macos") {
         "macOS Keychain + AES-256-GCM"
     } else {
-        "Windows DPAPI"
+        "AES-256-GCM (PBKDF2) + Windows DPAPI"
     }
 }
 
@@ -8633,7 +8633,7 @@ fn draw_passwords_page(ui: &mut Ui, browser: &mut Browser, actions: &mut Vec<Act
             } else {
                 internal_muted(
                     ui,
-                    "Мастер-пароль защищает доступ к странице паролей в интерфейсе. Установите его, если браузером пользуются несколько человек.",
+                    "Мастер-пароль шифрует хранилище AES-256-GCM с ключом из PBKDF2-HMAC-SHA256 и блокирует доступ к сохранённым паролям после бездействия или перезапуска.",
                 );
                 ui.horizontal(|ui| {
                     ui.add(

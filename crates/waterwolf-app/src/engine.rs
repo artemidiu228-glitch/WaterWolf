@@ -3826,6 +3826,8 @@ impl AppCore {
             Some("site") => "Настройки сайта",
             Some("extensions") => "Расширения",
             Some("userscripts") => "Скрипты и стили",
+            Some("passkeys") => "Passkeys",
+            Some("apps") => "Приложения",
             Some("source") => "Исходный код",
             _ => "Waterwolf",
         }

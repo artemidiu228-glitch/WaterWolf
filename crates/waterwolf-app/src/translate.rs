@@ -3,7 +3,8 @@
 //! script that replaces the nodes while keeping the original DOM structure;
 //! running the action again restores the original text.
 
-const ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
+const ENDPOINT: &str = "https://clients5.google.com/translate_a/t";
+const FALLBACK_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
 
 pub fn supported_language(code: &str) -> bool {
     matches!(
@@ -31,24 +32,47 @@ pub fn language_name(code: &str) -> &'static str {
 
 fn translate_chunk(text: &str, target: &str) -> Result<String, String> {
     let encoded: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    let url = format!("{ENDPOINT}?client=gtx&sl=auto&tl={target}&dt=t&q={encoded}");
-    let bytes = crate::net::http_get(&url, Some("application/json"), 2 * 1024 * 1024)?;
-    parse_response(&bytes)
+    let primary = format!(
+        "{ENDPOINT}?client=dict-chrome-ex&sl=auto&tl={target}&q={encoded}"
+    );
+    let primary_error = match crate::net::http_get(&primary, Some("application/json"), 2 * 1024 * 1024)
+        .and_then(|bytes| parse_response(&bytes))
+    {
+        Ok(translated) => return Ok(translated),
+        Err(err) => err,
+    };
+    let fallback = format!("{FALLBACK_ENDPOINT}?client=gtx&sl=auto&tl={target}&dt=t&q={encoded}");
+    crate::net::http_get(&fallback, Some("application/json"), 2 * 1024 * 1024)
+        .and_then(|bytes| parse_response(&bytes))
+        .map_err(|err| {
+            if primary_error.is_empty() {
+                err
+            } else {
+                format!("{primary_error}; резервный endpoint: {err}")
+            }
+        })
 }
 
 pub fn parse_response(bytes: &[u8]) -> Result<String, String> {
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|err| format!("ответ переводчика: {err}"))?;
-    let Some(segments) = value.get(0).and_then(|v| v.as_array()) else {
+    let Some(first) = value.get(0).and_then(|v| v.as_array()) else {
         return Err("переводчик вернул пустой ответ".to_owned());
     };
+    if let Some(translated) = first.first().and_then(|v| v.as_str()) {
+        return Ok(translated.to_owned());
+    }
     let mut out = String::new();
-    for segment in segments {
+    for segment in first {
         if let Some(text) = segment.get(0).and_then(|v| v.as_str()) {
             out.push_str(text);
         }
     }
-    Ok(out)
+    if out.is_empty() {
+        Err("переводчик вернул пустой ответ".to_owned())
+    } else {
+        Ok(out)
+    }
 }
 
 fn split_text(text: &str, limit: usize) -> Vec<String> {
@@ -89,6 +113,19 @@ fn split_text(text: &str, limit: usize) -> Vec<String> {
     chunks
 }
 
+fn wrap_whitespace(original: &str, translated: &str) -> String {
+    let leading: String = original.chars().take_while(|ch| ch.is_whitespace()).collect();
+    let trailing: String = original
+        .chars()
+        .rev()
+        .take_while(|ch| ch.is_whitespace())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{leading}{}{trailing}", translated.trim())
+}
+
 /// Translate a single block of text, splitting long paragraphs into chunks.
 pub fn translate_text(text: &str, target: &str) -> Result<String, String> {
     let trimmed = text.trim();
@@ -102,17 +139,104 @@ pub fn translate_text(text: &str, target: &str) -> Result<String, String> {
         let translated = translate_chunk(&chunk, target)?;
         out.push_str(&translated);
     }
-    // Preserve leading/trailing whitespace of the original node.
-    let leading: String = text.chars().take_while(|ch| ch.is_whitespace()).collect();
-    let trailing: String = text.chars().rev().take_while(|ch| ch.is_whitespace()).collect::<String>().chars().rev().collect();
-    Ok(format!("{leading}{}{trailing}", out.trim()))
+    Ok(wrap_whitespace(text, &out))
 }
 
-/// Translate a list of text nodes (runs on a background thread).
-pub fn translate_all(texts: &[String], target: &str) -> Result<Vec<String>, String> {
-    let mut out = Vec::with_capacity(texts.len());
+fn parse_batch_response(bytes: &[u8], expected: usize) -> Result<Vec<String>, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|err| format!("ответ переводчика: {err}"))?;
+    let Some(list) = value.as_array() else {
+        return Err("переводчик вернул пустой ответ".to_owned());
+    };
+    let mut out = Vec::with_capacity(expected);
+    for item in list {
+        if let Some(text) = item.get(0).and_then(|v| v.as_str()) {
+            out.push(text.to_owned());
+        } else if let Some(text) = item.as_str() {
+            out.push(text.to_owned());
+        } else if let Some(parts) = item.as_array() {
+            let mut joined = String::new();
+            for part in parts {
+                if let Some(text) = part.as_str() {
+                    joined.push_str(text);
+                } else if let Some(text) = part.get(0).and_then(|v| v.as_str()) {
+                    joined.push_str(text);
+                }
+            }
+            out.push(joined);
+        } else {
+            out.push(String::new());
+        }
+    }
+    if out.len() != expected {
+        return Err(format!(
+            "переводчик вернул {} фрагментов вместо {expected}",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+fn translate_batch_primary(texts: &[String], target: &str) -> Result<Vec<String>, String> {
+    let mut url = format!("{ENDPOINT}?client=dict-chrome-ex&sl=auto&tl={target}");
     for text in texts {
-        out.push(translate_text(text, target)?);
+        let encoded: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
+        url.push_str("&q=");
+        url.push_str(&encoded);
+    }
+    let bytes = crate::net::http_get(&url, Some("application/json"), 4 * 1024 * 1024)?;
+    parse_batch_response(&bytes, texts.len())
+}
+
+/// Translate a list of text nodes (runs on a background thread), batching
+/// many nodes into one HTTP request to keep page translation fast.
+pub fn translate_all(texts: &[String], target: &str) -> Result<Vec<String>, String> {
+    let target = if supported_language(target) { target } else { "ru" };
+    let mut out = Vec::with_capacity(texts.len());
+    let mut index = 0usize;
+    while index < texts.len() {
+        if texts[index].trim().is_empty() {
+            out.push(texts[index].clone());
+            index += 1;
+            continue;
+        }
+        let mut batch: Vec<String> = Vec::new();
+        let mut chars = 0usize;
+        while index < texts.len() && batch.len() < 40 {
+            let trimmed = texts[index].trim();
+            if trimmed.is_empty() {
+                break;
+            }
+            let len = trimmed.chars().count();
+            if !batch.is_empty() && chars + len > 1400 {
+                break;
+            }
+            if len > 1400 {
+                break;
+            }
+            batch.push(trimmed.to_owned());
+            chars += len;
+            index += 1;
+        }
+        if batch.is_empty() {
+            let text = &texts[index];
+            out.push(translate_text(text, &target)?);
+            index += 1;
+            continue;
+        }
+        let translated = match translate_batch_primary(&batch, &target) {
+            Ok(list) => list,
+            Err(_) => {
+                let mut fallback = Vec::with_capacity(batch.len());
+                for item in &batch {
+                    fallback.push(translate_chunk(item, &target)?);
+                }
+                fallback
+            },
+        };
+        for (original, translated) in batch.iter().zip(translated.iter()) {
+            out.push(wrap_whitespace(original, translated));
+        }
     }
     Ok(out)
 }
@@ -213,6 +337,13 @@ mod tests {
     fn parses_google_response() {
         let raw = r#"[[["Привет ","Hello "],["мир","world"]],null,"en"]"#;
         assert_eq!(parse_response(raw.as_bytes()).unwrap(), "Привет мир");
+        let raw = r#"[["Привет, мир","en"]]"#;
+        assert_eq!(parse_response(raw.as_bytes()).unwrap(), "Привет, мир");
+        let raw = r#"[["привет","en"],["мир","en"]]"#;
+        assert_eq!(
+            parse_batch_response(raw.as_bytes(), 2).unwrap(),
+            vec!["привет".to_owned(), "мир".to_owned()]
+        );
     }
 
     #[test]
