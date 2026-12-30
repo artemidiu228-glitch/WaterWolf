@@ -2,6 +2,7 @@
 # Build Waterwolf.app (universal or single-arch) for macOS.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export CARGO_TARGET_DIR="$PWD/target"
 VERSION="${WATERWOLF_VERSION:-0.7.0}"
 DIST="dist"
 APP="$DIST/Waterwolf.app"
