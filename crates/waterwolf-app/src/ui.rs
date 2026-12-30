@@ -95,29 +95,34 @@ pub fn draw(ui: &mut Ui, core: &Rc<AppCore>, actions: &mut Vec<Action>) {
     } else {
         0.0
     };
+    let header_h = if vertical_tabs {
+        theme::VERTICAL_HEADER_H
+    } else {
+        theme::CHROME_H
+    };
     if !fullscreen {
         if vertical_tabs {
-            draw_titlebar(ui, &ctx, &mut browser, actions, width, top);
-            draw_vertical_tabs(ui, &ctx, &mut browser, actions, window_rect);
+            draw_vertical_chrome(ui, &ctx, &mut browser, actions, window_rect);
         } else {
             draw_tab_strip(ui, &ctx, &mut browser, actions, width, top);
+            draw_toolbar(
+                ui,
+                &ctx,
+                &mut browser,
+                actions,
+                0.0,
+                width,
+                top + theme::TABBAR_H,
+                theme::TOOLBAR_H,
+            );
         }
-        draw_toolbar(
-            ui,
-            &ctx,
-            &mut browser,
-            actions,
-            sidebar_w,
-            width - sidebar_w,
-            top + theme::TABBAR_H,
-        );
     }
 
     let content_rect = if fullscreen {
         window_rect
     } else {
         Rect::from_min_max(
-            pos2(window_rect.left() + sidebar_w, top + theme::CHROME_H),
+            pos2(window_rect.left() + sidebar_w, top + header_h),
             window_rect.max,
         )
     };
@@ -154,7 +159,7 @@ pub fn draw(ui: &mut Ui, core: &Rc<AppCore>, actions: &mut Vec<Action>) {
     }
 
     if !fullscreen {
-        draw_menu(&ctx, &mut browser, actions, width, top);
+        draw_menu(&ctx, &mut browser, actions, width, top, header_h);
         draw_tab_menu(&ctx, &mut browser, actions, width, window_rect.height());
     }
     draw_about(&ctx, &browser, actions);
@@ -450,7 +455,7 @@ fn draw_tab_strip(
         }
     }
 
-    draw_window_controls(ui, &painter, ctx, actions, width, top);
+    draw_window_controls(ui, &painter, ctx, actions, width, top, theme::TABBAR_H);
 }
 
 fn draw_window_controls(
@@ -460,13 +465,14 @@ fn draw_window_controls(
     actions: &mut Vec<Action>,
     width: f32,
     top: f32,
+    height: f32,
 ) {
     let controls_w = WIN_BTN_W * 3.0;
     let maximized = ctx
         .data(|data| data.get_temp::<bool>(Id::unique("waterwolf-maximized")))
         .unwrap_or(false);
     let mut bx = width - controls_w;
-    let btn_rect = |bx: f32| Rect::from_min_size(pos2(bx, top), vec2(WIN_BTN_W, theme::TABBAR_H));
+    let btn_rect = |bx: f32| Rect::from_min_size(pos2(bx, top), vec2(WIN_BTN_W, height));
     draw_window_button(
         ui,
         painter,
@@ -501,38 +507,69 @@ fn draw_window_controls(
     );
 }
 
-/// Title bar used with vertical tabs: no horizontal tab strip, only the drag
-/// area and the window buttons.
-fn draw_titlebar(
+/// Unified single-row header for vertical tabs: sidebar header, navigation
+/// buttons, omnibox, volume, Waterwolf menu and window controls all share one
+/// row so no empty second title bar is left above the page.
+fn draw_vertical_chrome(
     ui: &mut Ui,
     ctx: &egui::Context,
-    _browser: &mut Browser,
+    browser: &mut Browser,
     actions: &mut Vec<Action>,
-    width: f32,
-    top: f32,
+    window_rect: Rect,
 ) {
     let painter = ui.painter().clone();
-    let strip = Rect::from_min_size(pos2(0.0, top), vec2(width, theme::TABBAR_H));
-    painter.rect_filled(strip, 0.0, theme::BG_CHROME);
+    let top = window_rect.top();
+    let width = window_rect.width();
+    let header_h = theme::VERTICAL_HEADER_H;
+    let sidebar_w = theme::VERTICAL_TABS_W;
     let controls_w = WIN_BTN_W * 3.0;
-    let drag_rect = Rect::from_min_max(
-        pos2(8.0, top),
-        pos2((width - controls_w - 4.0).max(16.0), top + theme::TABBAR_H),
+
+    let main_header = Rect::from_min_size(
+        pos2(sidebar_w, top),
+        vec2((width - sidebar_w).max(0.0), header_h),
     );
-    if drag_rect.width() > 8.0 {
-        let drag_resp = ui.interact(
-            drag_rect,
-            Id::unique("waterwolf-titlebar-drag"),
-            Sense::click_and_drag(),
-        );
-        if drag_resp.drag_started() {
-            actions.push(Action::DragWindow);
-        }
-        if drag_resp.double_clicked() {
-            actions.push(Action::ToggleMaximize);
-        }
+    painter.rect_filled(main_header, 0.0, theme::BG_TOOLBAR);
+
+    let drag_rect = Rect::from_min_size(pos2(0.0, top), vec2(width, header_h));
+    let drag_resp = ui.interact(
+        drag_rect,
+        Id::unique("waterwolf-titlebar-drag"),
+        Sense::click_and_drag(),
+    );
+    if drag_resp.drag_started() {
+        actions.push(Action::DragWindow);
     }
-    draw_window_controls(ui, &painter, ctx, actions, width, top);
+    if drag_resp.double_clicked() {
+        actions.push(Action::ToggleMaximize);
+    }
+
+    draw_vertical_tabs(ui, ctx, browser, actions, window_rect);
+    draw_toolbar(
+        ui,
+        ctx,
+        browser,
+        actions,
+        sidebar_w,
+        (width - sidebar_w - controls_w).max(160.0),
+        top,
+        header_h,
+    );
+    draw_window_controls(ui, &painter, ctx, actions, width, top, header_h);
+
+    painter.line_segment(
+        [
+            pos2(sidebar_w - 0.5, top),
+            pos2(sidebar_w - 0.5, window_rect.bottom()),
+        ],
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+    );
+    painter.line_segment(
+        [
+            pos2(sidebar_w, top + header_h - 0.5),
+            pos2(width, top + header_h - 0.5),
+        ],
+        Stroke::new(1.0, theme::BORDER_SUBTLE),
+    );
 }
 
 /// Firefox-style compact vertical tab sidebar on the left edge.
@@ -545,7 +582,7 @@ fn draw_vertical_tabs(
 ) {
     let painter = ui.painter().clone();
     let sidebar = Rect::from_min_max(
-        pos2(window_rect.left(), window_rect.top() + theme::TABBAR_H),
+        pos2(window_rect.left(), window_rect.top()),
         pos2(
             window_rect.left() + theme::VERTICAL_TABS_W,
             window_rect.bottom(),
@@ -561,8 +598,8 @@ fn draw_vertical_tabs(
     );
 
     let header = Rect::from_min_size(
-        pos2(sidebar.left() + 10.0, sidebar.top() + 5.0),
-        vec2(sidebar.width() - 20.0, 24.0),
+        pos2(sidebar.left() + 10.0, sidebar.top()),
+        vec2(sidebar.width() - 20.0, theme::VERTICAL_HEADER_H),
     );
     painter.text(
         pos2(header.left() + 2.0, header.center().y),
@@ -595,7 +632,10 @@ fn draw_vertical_tabs(
     }
 
     let list_rect = Rect::from_min_max(
-        pos2(sidebar.left() + 4.0, header.bottom() + 4.0),
+        pos2(
+            sidebar.left() + 4.0,
+            sidebar.top() + theme::VERTICAL_HEADER_H + 2.0,
+        ),
         pos2(sidebar.right() - 4.0, sidebar.bottom() - 4.0),
     );
     let row_h = 28.0;
@@ -832,6 +872,7 @@ fn draw_window_button(
 
 // ── Toolbar + omnibox ─────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn draw_toolbar(
     ui: &mut Ui,
     ctx: &egui::Context,
@@ -840,9 +881,10 @@ fn draw_toolbar(
     left: f32,
     width: f32,
     top: f32,
+    height: f32,
 ) {
     let painter = ui.painter().clone();
-    let bar = Rect::from_min_size(pos2(left, top), vec2(width, theme::TOOLBAR_H));
+    let bar = Rect::from_min_size(pos2(left, top), vec2(width, height));
     let bar_right = bar.right();
     painter.rect_filled(bar, 0.0, theme::BG_TOOLBAR);
 
@@ -1629,7 +1671,7 @@ fn draw_start_page(
     painter.text(
         pos2(center_x, rect.bottom() - 22.0),
         Align2::CENTER_CENTER,
-        "Waterwolf 0.6.1 · движок WebView2 (Chromium) · Rust",
+        "Waterwolf 0.6.2 · движок WebView2 (Chromium) · Rust",
         theme::font(11.5),
         theme::TEXT_FAINT,
     );
@@ -1654,11 +1696,12 @@ fn draw_menu(
     actions: &mut Vec<Action>,
     width: f32,
     top: f32,
+    header_h: f32,
 ) {
     if !browser.menu_open {
         return;
     }
-    let anchor = pos2(width - 8.0, top + theme::CHROME_H + 2.0);
+    let anchor = pos2(width - 8.0, top + header_h + 2.0);
     let vertical_tabs = browser.settings.vertical_tabs;
     let area = egui::Area::new(Id::unique("waterwolf-menu-popup"))
         .order(egui::Order::Foreground)
@@ -1849,7 +1892,7 @@ fn draw_about(ctx: &egui::Context, browser: &Browser, actions: &mut Vec<Action>)
                         .color(theme::TEXT),
                 );
                 ui.label(
-                    egui::RichText::new("Версия 0.6.1 · личный браузер")
+                    egui::RichText::new("Версия 0.6.2 · личный браузер")
                         .size(12.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -4040,7 +4083,7 @@ fn draw_settings_page(
                                 ui.add_space(10.0);
                                 settings_card(ui, "О браузере", |ui| {
                                     ui.label(
-                                        egui::RichText::new("Waterwolf 0.6.1 · движок WebView2 (Chromium)")
+                                        egui::RichText::new("Waterwolf 0.6.2 · движок WebView2 (Chromium)")
                                             .font(theme::font(12.5))
                                             .color(theme::TEXT_MUTED),
                                     );

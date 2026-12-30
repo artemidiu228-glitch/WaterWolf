@@ -7,6 +7,7 @@ pub const TABBAR_H: f32 = 40.0;
 pub const TOOLBAR_H: f32 = 40.0;
 pub const CHROME_H: f32 = TABBAR_H + TOOLBAR_H;
 pub const VERTICAL_TABS_W: f32 = 200.0;
+pub const VERTICAL_HEADER_H: f32 = 48.0;
 
 pub const BG_CHROME: Color32 = Color32::from_rgb(0x12, 0x15, 0x1d);
 pub const BG_TOOLBAR: Color32 = Color32::from_rgb(0x1d, 0x22, 0x2e);
