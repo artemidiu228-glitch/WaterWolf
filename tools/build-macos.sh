@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="$PWD/target"
-VERSION="${WATERWOLF_VERSION:-0.7.0}"
+VERSION="${WATERWOLF_VERSION:-0.10.1}"
 DIST="dist"
 APP="$DIST/Waterwolf.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

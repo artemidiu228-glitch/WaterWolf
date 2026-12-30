@@ -25,6 +25,10 @@ const MAC_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Ap
 pub struct DownloadConfig {
     pub ask_where: bool,
     pub folder: String,
+    pub queue_paused: bool,
+    pub schedule_start: String,
+    pub safe_browsing: bool,
+    pub site_exceptions: Vec<crate::settings::SiteException>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -38,6 +42,8 @@ pub struct CookieInfo {
     pub http_only: bool,
     pub session: bool,
     pub expires: f64,
+    pub same_site: String,
+    pub partition_key: String,
 }
 
 #[derive(Clone, Debug)]
@@ -56,7 +62,7 @@ pub enum WebEvent {
     Accelerator(u64, Action),
     FindResult(u64, String),
     SiteDataCleared,
-    DownloadStarted(String, String),
+    DownloadStarted(String, String, String),
     DownloadProgress(String, u64, u64),
     DownloadCompleted(String, bool),
     IpcMessage(u64, String),
@@ -79,6 +85,117 @@ pub enum WebEvent {
         host: String,
         bad: bool,
     },
+    SafeBrowsingBlocked {
+        tab_id: u64,
+        url: String,
+        host: String,
+        matched: String,
+    },
+    SafeBrowsingUpdated(std::result::Result<usize, String>),
+    CookiesAll(Vec<CookieInfo>),
+    TabPreview(u64, Vec<u8>),
+    PasskeysSnapshot(Vec<crate::passkeys::PasskeyCredential>),
+    ExtensionLoaded {
+        folder: String,
+        id: String,
+        name: String,
+        ok: bool,
+        message: String,
+    },
+    ExtensionsChanged(String),
+    ExtensionsReload(String),
+    OpenSearchImported(std::result::Result<crate::settings::SearchEngineDef, String>),
+    TranslationDone(
+        u64,
+        std::result::Result<(Vec<String>, Vec<String>, String), String>,
+    ),
+    EmailBreachChecked(String, std::result::Result<Vec<String>, String>),
+    ExtensionUpdatesChecked(std::result::Result<Vec<String>, String>),
+    UserScriptUpdatesChecked(std::result::Result<Vec<String>, String>),
+}
+
+fn cookie_info(cookie: &wry::cookie::Cookie<'_>) -> CookieInfo {
+    let mut session = true;
+    let mut expires = 0.0;
+    if let Some(expiration) = cookie.expires() {
+        if let wry::cookie::Expiration::DateTime(datetime) = expiration {
+            session = false;
+            expires = datetime.unix_timestamp() as f64;
+        }
+    }
+    let same_site = match cookie.same_site() {
+        Some(wry::cookie::SameSite::Strict) => "Strict",
+        Some(wry::cookie::SameSite::Lax) => "Lax",
+        Some(wry::cookie::SameSite::None) => "None",
+        None => "",
+    }
+    .to_owned();
+    CookieInfo {
+        name: cookie.name().to_owned(),
+        value: cookie.value().to_owned(),
+        domain: cookie.domain().unwrap_or("").to_owned(),
+        path: cookie.path().unwrap_or("/").to_owned(),
+        secure: cookie.secure().unwrap_or(false),
+        http_only: cookie.http_only().unwrap_or(false),
+        session,
+        expires,
+        same_site,
+        partition_key: String::new(),
+    }
+}
+
+fn cookie_from_json(params: &serde_json::Value) -> std::result::Result<wry::cookie::Cookie<'static>, String> {
+    let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if name.is_empty() {
+        return Err("не указано имя cookie".to_owned());
+    }
+    let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+    let mut builder = wry::cookie::Cookie::build((name.to_owned(), value));
+    let domain = params
+        .get("domain")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            params
+                .get("url")
+                .and_then(|v| v.as_str())
+                .and_then(|url| url::Url::parse(url).ok())
+                .and_then(|url| url.host_str().map(str::to_owned))
+        });
+    if let Some(domain) = domain {
+        builder = builder.domain(domain);
+    }
+    let path = params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("/")
+        .to_owned();
+    builder = builder.path(path);
+    if params.get("secure").and_then(|v| v.as_bool()).unwrap_or(false) {
+        builder = builder.secure(true);
+    }
+    if params.get("httpOnly").and_then(|v| v.as_bool()).unwrap_or(false) {
+        builder = builder.http_only(true);
+    }
+    if let Some(expires) = params.get("expires").and_then(|v| v.as_f64()) {
+        if expires > 0.0 {
+            if let Ok(datetime) = wry::cookie::time::OffsetDateTime::from_unix_timestamp(expires as i64) {
+                builder = builder.expires(wry::cookie::Expiration::DateTime(datetime));
+            }
+        }
+    }
+    if let Some(same_site) = params.get("sameSite").and_then(|v| v.as_str()) {
+        match same_site.to_ascii_lowercase().as_str() {
+            "strict" => builder = builder.same_site(wry::cookie::SameSite::Strict),
+            "lax" => builder = builder.same_site(wry::cookie::SameSite::Lax),
+            "none" => builder = builder.same_site(wry::cookie::SameSite::None),
+            _ => {},
+        }
+    }
+    Ok(builder.build())
 }
 
 pub fn sync_permission_store(_store: &crate::permissions::PermissionStore) {}
@@ -258,7 +375,7 @@ impl Page {
                 }
                 push(
                     &q_dl_start,
-                    WebEvent::DownloadStarted(uri, path.to_string_lossy().into_owned()),
+                    WebEvent::DownloadStarted(uri, path.to_string_lossy().into_owned(), String::new()),
                     &ctx_dl_start,
                 );
                 true
@@ -414,22 +531,208 @@ impl Page {
         self.reload();
     }
 
-    pub fn fetch_cookies(&self, _uri: &str, _queue: WebQueue, _ctx: egui::Context) {}
-
-    pub fn delete_cookie(&self, _name: &str, _uri: &str) -> bool {
-        false
+    pub fn fetch_cookies(&self, uri: &str, queue: WebQueue, ctx: egui::Context) {
+        let cookies = self
+            .webview
+            .cookies_for_url(uri)
+            .map(|list| list.iter().map(cookie_info).collect::<Vec<_>>())
+            .unwrap_or_default();
+        push(&queue, WebEvent::Cookies(self.tab_id, uri.to_owned(), cookies), &ctx);
     }
 
-    pub fn delete_cookies_for_uri(&self, _uri: &str) {}
+    pub fn delete_cookie(&self, name: &str, uri: &str) -> bool {
+        let Ok(list) = self.webview.cookies_for_url(uri) else {
+            return false;
+        };
+        let mut removed = false;
+        for cookie in list {
+            if cookie.name() == name && self.webview.delete_cookie(&cookie).is_ok() {
+                removed = true;
+            }
+        }
+        removed
+    }
+
+    pub fn delete_cookies_for_uri(&self, uri: &str) {
+        if let Ok(list) = self.webview.cookies_for_url(uri) {
+            for cookie in list {
+                let _ = self.webview.delete_cookie(&cookie);
+            }
+        }
+    }
 
     pub fn delete_all_cookies(&self) -> bool {
-        false
+        let Ok(list) = self.webview.cookies() else {
+            return false;
+        };
+        let mut ok = true;
+        for cookie in list {
+            if self.webview.delete_cookie(&cookie).is_err() {
+                ok = false;
+            }
+        }
+        ok
+    }
+
+    pub fn fetch_all_cookies(&self, queue: WebQueue, ctx: egui::Context) {
+        match self.webview.cookies() {
+            Ok(list) => {
+                let cookies = list.iter().map(cookie_info).collect::<Vec<_>>();
+                push(&queue, WebEvent::CookiesAll(cookies), &ctx);
+            },
+            Err(err) => {
+                push(&queue, WebEvent::Notice(format!("Не удалось получить cookie: {err}")), &ctx);
+            },
+        }
+    }
+
+    pub fn set_cookie_json(&self, params: &serde_json::Value, queue: WebQueue, ctx: egui::Context) {
+        let message = match cookie_from_json(params) {
+            Ok(cookie) => match self.webview.set_cookie(&cookie) {
+                Ok(()) => "Cookie сохранено".to_owned(),
+                Err(err) => format!("Не удалось сохранить cookie: {err}"),
+            },
+            Err(err) => format!("Не удалось сохранить cookie: {err}"),
+        };
+        push(&queue, WebEvent::Notice(message), &ctx);
+    }
+
+    pub fn delete_cookie_json(&self, params: &serde_json::Value, queue: WebQueue, ctx: egui::Context) {
+        match cookie_from_json(params) {
+            Ok(cookie) => {
+                if let Err(err) = self.webview.delete_cookie(&cookie) {
+                    push(&queue, WebEvent::Notice(format!("Не удалось удалить cookie: {err}")), &ctx);
+                }
+            },
+            Err(err) => {
+                push(&queue, WebEvent::Notice(format!("Не удалось удалить cookie: {err}")), &ctx);
+            },
+        }
+    }
+
+    pub fn clear_site_data_for_host(&self, host: &str, queue: WebQueue, ctx: egui::Context) {
+        let host = crate::permissions::normalize_host(host);
+        if !host.is_empty() {
+            if let Ok(list) = self.webview.cookies() {
+                for cookie in list {
+                    let domain = cookie.domain().unwrap_or("").trim_start_matches('.').to_ascii_lowercase();
+                    if domain == host || domain.ends_with(&format!(".{host}")) {
+                        let _ = self.webview.delete_cookie(&cookie);
+                    }
+                }
+            }
+            self.eval("try{localStorage.clear();sessionStorage.clear();}catch(e){}");
+        }
+        push(&queue, WebEvent::SiteDataCleared, &ctx);
     }
 
     pub fn pause_download(&self, _url: &str, _pause: bool) {}
 
     pub fn eval(&self, script: &str) {
         let _ = self.webview.evaluate_script(script);
+    }
+
+    pub fn eval_with_gesture(&self, expression: &str) {
+        self.eval(expression);
+    }
+
+    pub fn cdp_eval_json(
+        &self,
+        expression: &str,
+        callback: impl FnOnce(std::result::Result<serde_json::Value, String>) + 'static,
+    ) {
+        use objc2::runtime::AnyObject;
+        use objc2_foundation::{NSString, NSError};
+        let wrapped = format!(
+            "(function(){{try{{var __v=({expression});return JSON.stringify(__v===undefined?null:__v);}}catch(e){{return JSON.stringify({{__wwError:String(e&&e.message?e.message:e)}});}}}})()"
+        );
+        let handler = block2::RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            if !error.is_null() {
+                callback(Err("ошибка JavaScript".to_owned()));
+                return;
+            }
+            if value.is_null() {
+                callback(Ok(serde_json::Value::Null));
+                return;
+            }
+            let text = unsafe { (&*(value as *const NSString)).to_string() };
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(parsed) => {
+                    if let Some(err) = parsed.get("__wwError").and_then(|v| v.as_str()) {
+                        callback(Err(err.to_owned()));
+                    } else {
+                        callback(Ok(parsed));
+                    }
+                },
+                Err(_) => callback(Ok(serde_json::Value::Null)),
+            }
+        });
+        let wk = self.webview.webview();
+        unsafe {
+            wk.evaluateJavaScript_completionHandler(&NSString::from_str(&wrapped), Some(&handler));
+        }
+    }
+
+    pub fn has_download(&self, _url: &str) -> bool {
+        false
+    }
+
+    pub fn capture_tab_preview(&self, queue: WebQueue, ctx: egui::Context) {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
+        use objc2_foundation::{NSDictionary, NSError};
+        use objc2_web_kit::WKSnapshotConfiguration;
+
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let wk = self.webview.webview();
+        let config = unsafe { WKSnapshotConfiguration::new(mtm) };
+        let tab_id = self.tab_id;
+        let queue_cb = queue.clone();
+        let ctx_cb = ctx.clone();
+        let handler = block2::RcBlock::new(move |image: *mut NSImage, _err: *mut NSError| {
+            let mut bytes = Vec::new();
+            if !image.is_null() {
+                let image = unsafe { &*image };
+                if let Some(tiff) = image.TIFFRepresentation() {
+                    if let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff) {
+                        let props: Retained<NSDictionary<_, AnyObject>> = NSDictionary::new();
+                        let png = unsafe {
+                            rep.representationUsingType_properties(
+                                NSBitmapImageFileType::PNG,
+                                &props,
+                            )
+                        };
+                        if let Some(png) = png {
+                            bytes = png.to_vec();
+                        }
+                    }
+                }
+            }
+            if !bytes.is_empty() {
+                push(&queue_cb, WebEvent::TabPreview(tab_id, bytes), &ctx_cb);
+            }
+        });
+        unsafe {
+            wk.takeSnapshotWithConfiguration_completionHandler(Some(&config), &handler);
+        }
+    }
+
+    pub fn set_browser_extension_enabled(
+        &self,
+        _id: &str,
+        _enabled: bool,
+        _queue: WebQueue,
+        _ctx: egui::Context,
+    ) -> bool {
+        false
+    }
+
+    pub fn remove_browser_extension(&self, _id: &str, _queue: WebQueue, _ctx: egui::Context) -> bool {
+        false
     }
 
     pub fn clear_site_data(&self, queue: WebQueue, ctx: egui::Context) {
