@@ -147,6 +147,9 @@ pub struct StartIcons {
     host_fetches: usize,
     wallpaper: Option<egui::TextureHandle>,
     wallpaper_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
+    custom_wallpaper: Option<(String, egui::TextureHandle)>,
+    custom_rx: Option<(String, std::sync::mpsc::Receiver<Option<egui::ColorImage>>)>,
+    custom_failed: Option<String>,
     wake: egui::Context,
 }
 
@@ -160,8 +163,74 @@ impl StartIcons {
             host_fetches: 0,
             wallpaper: None,
             wallpaper_rx: None,
+            custom_wallpaper: None,
+            custom_rx: None,
+            custom_failed: None,
             wake,
         }
+    }
+
+    pub fn custom_wallpaper(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+        let path = path.trim();
+        if path.is_empty() || path.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        if let Some((cached, texture)) = &self.custom_wallpaper {
+            if cached == path {
+                return Some(texture.clone());
+            }
+        }
+        if self.custom_failed.as_deref() == Some(path) {
+            return None;
+        }
+        if let Some((pending, rx)) = &self.custom_rx {
+            if pending == path {
+                match rx.try_recv() {
+                    Ok(Some(image)) => {
+                        let texture = ctx.load_texture(
+                            format!("start-wallpaper-custom-{path}"),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.custom_wallpaper = Some((path.to_owned(), texture.clone()));
+                        self.custom_rx = None;
+                        return Some(texture);
+                    },
+                    Ok(None) => {
+                        self.custom_failed = Some(path.to_owned());
+                        self.custom_rx = None;
+                        return None;
+                    },
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        self.custom_failed = Some(path.to_owned());
+                        self.custom_rx = None;
+                        return None;
+                    },
+                }
+            } else {
+                self.custom_rx = None;
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.custom_rx = Some((path.to_owned(), rx));
+        let wake = self.wake.clone();
+        let owned = path.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("custom-wallpaper-decode".into())
+            .spawn(move || {
+                let image = std::fs::read(&owned)
+                    .ok()
+                    .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                    .map(|decoded| {
+                        let rgba = decoded.to_rgba8();
+                        let (width, height) = (rgba.width() as usize, rgba.height() as usize);
+                        egui::ColorImage::from_rgba_unmultiplied([width, height], rgba.as_raw())
+                    });
+                let _ = tx.send(image);
+                wake.request_repaint();
+            });
+        None
     }
 
     /// Faint painting behind the start page. Decoded on a background thread so

@@ -14,6 +14,7 @@ use url::Url;
 
 use crate::app::profile_dir;
 use crate::favicons::StartIcons;
+use crate::theme;
 use crate::webview::{Page, WebEvent, WebQueue};
 
 const ZOOM_STEP: f32 = 1.1;
@@ -56,6 +57,11 @@ pub struct Tab {
     pub last_active: Instant,
     pub error: Option<String>,
     pub private: bool,
+    pub pinned: bool,
+    pub group: String,
+    pub muted: bool,
+    pub audio_playing: bool,
+    pub dirty: bool,
 }
 
 impl Tab {
@@ -79,6 +85,11 @@ impl Tab {
             last_active: Instant::now(),
             error: None,
             private: false,
+            pinned: false,
+            group: String::new(),
+            muted: false,
+            audio_playing: false,
+            dirty: false,
         }
     }
 
@@ -136,6 +147,14 @@ struct SessionTab {
     url: String,
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    group: String,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default)]
+    zoom: f32,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -144,6 +163,39 @@ struct SessionFile {
     tabs: Vec<SessionTab>,
     #[serde(default)]
     active: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingPermissionPrompt {
+    pub tab_id: u64,
+    pub request_id: u64,
+    pub host: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClearDataOptions {
+    pub history: bool,
+    pub cookies: bool,
+    pub cache: bool,
+    pub downloads: bool,
+    pub passwords: bool,
+    pub autofill: bool,
+    pub range_secs: u64,
+}
+
+impl Default for ClearDataOptions {
+    fn default() -> Self {
+        Self {
+            history: true,
+            cookies: true,
+            cache: true,
+            downloads: false,
+            passwords: false,
+            autofill: false,
+            range_secs: 0,
+        }
+    }
 }
 
 pub struct Browser {
@@ -212,6 +264,67 @@ pub struct Browser {
     pub update_info: Option<crate::updater::UpdateInfo>,
     pub notice: String,
     pub notice_until: Option<Instant>,
+    pub app_mode: bool,
+    pub permissions: crate::permissions::PermissionStore,
+    pub pending_permission: Option<PendingPermissionPrompt>,
+    pub confirm_close_tab: Option<u64>,
+    pub tab_search_open: bool,
+    pub tab_search_query: String,
+    pub bookmark_folder: String,
+    pub bookmark_edit: Option<crate::ui::BookmarkEditor>,
+    pub cookies_view: Vec<crate::webview::CookieInfo>,
+    pub cookies_uri: String,
+    pub cookies_status: String,
+    pub source_view: Option<(String, String)>,
+    pub clear_data: ClearDataOptions,
+    pub clear_data_open: bool,
+    pub clear_status: String,
+    pub password_edit_id: Option<String>,
+    pub password_search: String,
+    pub password_title_input: String,
+    pub password_notes_input: String,
+    pub password_totp_input: String,
+    pub password_generator_len: usize,
+    pub password_generator_upper: bool,
+    pub password_generator_digits: bool,
+    pub password_generator_symbols: bool,
+    pub autofill_kind: String,
+    pub autofill_label: String,
+    pub autofill_fields_input: String,
+    pub vault_unlocked: bool,
+    pub master_password_input: String,
+    pub master_password_status: String,
+    pub extensions_status: String,
+    pub extensions_loaded: bool,
+    pub userscript_status: String,
+    pub settings_proxy_server_input: String,
+    pub settings_proxy_bypass_input: String,
+    pub settings_secure_dns_input: String,
+    pub settings_private_search_input: String,
+    pub settings_newtab_input: String,
+    pub settings_wallpaper_input: String,
+    pub settings_font_family_input: String,
+    pub settings_min_font_input: String,
+    pub settings_spellcheck_input: String,
+    pub settings_dictionary_input: String,
+    pub settings_allowlist_input: String,
+    pub settings_subscriptions_input: String,
+    pub settings_auto_open_input: String,
+    pub settings_remote_debug_input: String,
+    pub settings_profile_new_name: String,
+    pub settings_engine_name_input: String,
+    pub settings_engine_keyword_input: String,
+    pub settings_engine_template_input: String,
+    pub settings_status_extra: String,
+    pub omni_provider_query: String,
+    pub omni_provider_pending: bool,
+    pub omni_provider_suggestions: Vec<String>,
+    pub last_closed_window: Vec<(String, String)>,
+    pub safe_browsing_warning: Option<(String, String)>,
+    pub site_host_input: String,
+    pub safe_browsing_checked: std::collections::HashSet<String>,
+    pub safe_browsing_allow: std::collections::HashSet<String>,
+    pub auto_update_triggered: bool,
 }
 
 impl Browser {
@@ -259,7 +372,7 @@ impl Browser {
             omni_selected: None,
             omni_dismissed: false,
             omni_prev_text: String::new(),
-            settings,
+            settings: settings.clone(),
             volume_before_mute,
             settings_home_input: String::new(),
             settings_search_input: String::new(),
@@ -290,6 +403,67 @@ impl Browser {
             update_info: None,
             notice: String::new(),
             notice_until: None,
+            app_mode: crate::app::is_app_mode(),
+            permissions: crate::permissions::PermissionStore::load(),
+            pending_permission: None,
+            confirm_close_tab: None,
+            tab_search_open: false,
+            tab_search_query: String::new(),
+            bookmark_folder: String::new(),
+            bookmark_edit: None,
+            cookies_view: Vec::new(),
+            cookies_uri: String::new(),
+            cookies_status: String::new(),
+            source_view: None,
+            clear_data: ClearDataOptions::default(),
+            clear_data_open: false,
+            clear_status: String::new(),
+            password_edit_id: None,
+            password_search: String::new(),
+            password_title_input: String::new(),
+            password_notes_input: String::new(),
+            password_totp_input: String::new(),
+            password_generator_len: 20,
+            password_generator_upper: true,
+            password_generator_digits: true,
+            password_generator_symbols: true,
+            autofill_kind: "address".to_owned(),
+            autofill_label: String::new(),
+            autofill_fields_input: String::new(),
+            vault_unlocked: !crate::passwords::has_master_password(),
+            master_password_input: String::new(),
+            master_password_status: String::new(),
+            extensions_status: String::new(),
+            extensions_loaded: false,
+            userscript_status: String::new(),
+            settings_proxy_server_input: settings.proxy_server.clone(),
+            settings_proxy_bypass_input: settings.proxy_bypass.clone(),
+            settings_secure_dns_input: settings.secure_dns.clone(),
+            settings_private_search_input: settings.private_search_template.clone(),
+            settings_newtab_input: settings.newtab_url.clone(),
+            settings_wallpaper_input: settings.newtab_wallpaper.clone(),
+            settings_font_family_input: settings.font_family.clone(),
+            settings_min_font_input: if settings.min_font_size > 0 { settings.min_font_size.to_string() } else { String::new() },
+            settings_spellcheck_input: settings.spellcheck_languages.clone(),
+            settings_dictionary_input: settings.custom_dictionary.clone(),
+            settings_allowlist_input: settings.adblock_allowlist.join("\n"),
+            settings_subscriptions_input: settings.filter_subscriptions.join("\n"),
+            settings_auto_open_input: settings.auto_open_downloads.clone(),
+            settings_remote_debug_input: if settings.remote_debugging_port > 0 { settings.remote_debugging_port.to_string() } else { String::new() },
+            settings_profile_new_name: String::new(),
+            settings_engine_name_input: String::new(),
+            settings_engine_keyword_input: String::new(),
+            settings_engine_template_input: String::new(),
+            settings_status_extra: String::new(),
+            omni_provider_query: String::new(),
+            omni_provider_pending: false,
+            omni_provider_suggestions: Vec::new(),
+            last_closed_window: Vec::new(),
+            safe_browsing_warning: None,
+            site_host_input: String::new(),
+            safe_browsing_checked: std::collections::HashSet::new(),
+            safe_browsing_allow: std::collections::HashSet::new(),
+            auto_update_triggered: false,
         }
     }
 
@@ -384,6 +558,9 @@ pub enum Action {
         host: String,
         username: String,
         password: String,
+        title: String,
+        notes: String,
+        totp_secret: String,
     },
     RemovePassword(String),
     SetLightTheme(bool),
@@ -427,6 +604,215 @@ pub enum Action {
     ToggleMaximize,
     CloseWindow,
     Quit,
+
+    // Windows, profiles and apps
+    NewWindow,
+    NewPrivateWindow,
+    NewGuestWindow,
+    MoveTabToNewWindow(u64),
+    ReopenClosedWindow,
+    SwitchProfile(String),
+    CreateProfile(String),
+    DeleteProfile(String),
+    InstallSiteApp {
+        url: String,
+        title: String,
+    },
+    OpenAppWindow(String),
+
+    // Tabs
+    TogglePinTab(u64),
+    SetTabGroup {
+        id: u64,
+        group: String,
+    },
+    ToggleMuteTab(u64),
+    OpenTabSearch,
+    CloseTabSearch,
+    ConfirmCloseTab(u64),
+    CancelCloseTab,
+
+    // Page tools
+    ViewSource,
+    ReaderMode,
+    TranslatePage(String),
+    PictureInPicture,
+    PrintSelection,
+    SavePageHtml,
+    SavePageMhtml,
+    OpenFileDialog,
+    HardReload,
+    ToggleCaretBrowsing,
+    CopyLink,
+
+    // Omnibox / search
+    RequestSuggestions(String),
+    AddCustomSearchEngine {
+        name: String,
+        keyword: String,
+        template: String,
+    },
+    RemoveCustomSearchEngine(usize),
+    SetPrivateSearch {
+        template: String,
+        name: String,
+    },
+
+    // Bookmarks and history
+    AddBookmark {
+        url: String,
+        title: String,
+        parent: String,
+    },
+    AddBookmarkFolder {
+        name: String,
+        parent: String,
+    },
+    UpdateBookmark {
+        id: String,
+        title: String,
+        url: String,
+        keyword: String,
+        parent: String,
+    },
+    RemoveBookmarkById(String),
+    OpenAllBookmarks(String),
+    SetBookmarkFolder(String),
+    ToggleBookmarksBar,
+    ExportBookmarks,
+    ImportBookmarks,
+    ImportFirefoxData,
+    ImportChromiumData,
+    ExportHistory,
+    ImportHistory,
+    ForgetHistoryHost(String),
+    RemoveHistorySince(u64),
+    OpenRecent,
+    OpenPermissionsPage,
+    OpenCookiesPage,
+    OpenSiteSettingsPage,
+    FetchCookies(String),
+    DeleteCookie {
+        name: String,
+        uri: String,
+    },
+    DeleteAllCookies,
+    ClearSiteForHost(String),
+    OpenClearData,
+    CloseClearData,
+    ApplyClearData,
+    RespondPermission {
+        request_id: u64,
+        allow: bool,
+        remember: bool,
+    },
+    SetSitePermission {
+        host: String,
+        kind: String,
+        allow: bool,
+    },
+    RemoveSitePermission {
+        host: String,
+        kind: String,
+    },
+    ClearSitePermissions,
+    SetSiteZoom {
+        host: String,
+        zoom: Option<f32>,
+    },
+
+    // Downloads
+    PauseDownload(u64),
+    ResumeDownload(u64),
+    RetryDownload(u64),
+    CopyDownloadUrl(u64),
+    ClearDownloads,
+    ClearFinishedDownloads,
+
+    // Passwords and autofill
+    UpdatePassword {
+        id: String,
+        host: String,
+        username: String,
+        password: String,
+        title: String,
+        notes: String,
+        totp_secret: String,
+    },
+    AddAutofill {
+        kind: String,
+        label: String,
+        fields: String,
+    },
+    RemoveAutofill(String),
+    GeneratePassword {
+        length: usize,
+        uppercase: bool,
+        digits: bool,
+        symbols: bool,
+    },
+    ExportPasswords,
+    ImportPasswords,
+    SetMasterPassword(String),
+    ClearMasterPassword,
+    UnlockVault(String),
+    LockVault,
+    CheckPasswordBreach(String),
+
+    // Privacy and network
+    SetHttpsOnly(bool),
+    SetSecureDns(String),
+    SetProxy {
+        mode: String,
+        server: String,
+        bypass: String,
+    },
+    SetWebrtcProtected(bool),
+    SetAutoplayBlocked(bool),
+    SetFingerprintProtection(bool),
+    SetCookieBannerBlock(bool),
+    SetSafeBrowsing(bool),
+    SetAdblockAllowlist(String),
+    SetFilterSubscriptions(String),
+    OpenCertManager,
+
+    // Appearance, language, accessibility
+    SetUiScale(f32),
+    SetThemePreset(String),
+    SetUiLanguage(String),
+    SetReducedMotion(bool),
+    SetStartupMode(String),
+    SetNewtabUrl(String),
+    SetNewtabWallpaper(String),
+    PickNewtabWallpaper,
+    SetShowBookmarksBar(bool),
+    SetFontFamily(String),
+    SetMinFontSize(u32),
+    SetSpellcheckLanguages(String),
+    SetCustomDictionary(String),
+    SetRemoteDebuggingPort(u16),
+    SetAutoUpdate(bool),
+    SetAutoOpenDownloads(String),
+    SetExtensionsEnabled(bool),
+    ReloadExtensions,
+    OpenExtensionsFolder,
+    OpenExtensionsPage,
+    OpenUserscriptsPage,
+    SetUserScriptEnabled {
+        file: String,
+        enabled: bool,
+    },
+    OpenUserstylesFolder,
+    ReloadUserstyles,
+    OpenDefaultApps,
+    SetDefaultBrowser,
+
+    // Backup and settings transfer
+    BackupProfile,
+    RestoreProfile,
+    ExportSettings,
+    ImportSettings,
+    ResetProfile,
 }
 
 pub struct AppCore {
@@ -445,6 +831,7 @@ pub struct AppCore {
     #[cfg(target_os = "windows")]
     import_worker: RefCell<Option<ImportWorker>>,
     clear_worker: RefCell<Option<(Rc<Page>, Instant)>>,
+    aux_pages: RefCell<Vec<Rc<Page>>>,
     web_environment: RefCell<Option<crate::webview::Environment>>,
     private_context: RefCell<Option<wry::WebContext>>,
     download_config: Arc<Mutex<crate::webview::DownloadConfig>>,
@@ -478,6 +865,8 @@ impl AppCore {
         #[cfg(target_os = "windows")]
         let _ = std::fs::remove_dir_all(profile_dir().join("WebView2-Private"));
         let mut browser = Browser::new(egui_ctx.clone());
+        crate::webview::sync_permission_store(&browser.permissions);
+        crate::adblock::set_allowlist(browser.settings.adblock_allowlist.clone());
         let retention = browser.settings.history_retention_days;
         browser.store.prune_history(retention);
         browser.store.save_if_dirty();
@@ -516,6 +905,7 @@ impl AppCore {
             #[cfg(target_os = "windows")]
             import_worker: RefCell::new(None),
             clear_worker: RefCell::new(None),
+            aux_pages: RefCell::new(Vec::new()),
             web_environment: RefCell::new(None),
             private_context: RefCell::new(None),
             download_config,
@@ -563,6 +953,11 @@ impl AppCore {
     #[cfg(target_os = "windows")]
     pub fn parent_hwnd(&self) -> isize {
         self.parent_hwnd.get()
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn parent_hwnd(&self) -> isize {
+        0
     }
 
     pub fn focus_chrome(&self) {
@@ -687,6 +1082,7 @@ impl AppCore {
                         }
                     }
                 }
+                self.check_safe_browsing(&url_text);
                 self.request_repaint();
             },
             WebEvent::LoadFinished(tab_id, url_text, success) => {
@@ -729,6 +1125,25 @@ impl AppCore {
                 if let Some(page) = page_to_prefs {
                     self.apply_page_prefs_to(&page);
                     page.fetch_favicon(self.web_queue.clone(), self.egui_ctx.clone());
+                    let site_zoom = {
+                        let browser = self.browser.borrow();
+                        browser
+                            .tab_index_by_page(tab_id)
+                            .and_then(|index| browser.tabs.get(index))
+                            .filter(|tab| !tab.private)
+                            .and_then(|tab| tab.url.as_ref().and_then(|url| url.host_str()))
+                            .and_then(|host| browser.permissions.zoom_for(host))
+                    };
+                    if let Some(zoom) = site_zoom {
+                        page.set_zoom(zoom);
+                        let mut browser = self.browser.borrow_mut();
+                        if let Some(index) = browser.tab_index_by_page(tab_id) {
+                            browser.tabs[index].zoom = zoom;
+                        }
+                    }
+                    if let Some(script) = crate::passwords::autofill_profile_script(&self.browser.borrow().passwords.autofill) {
+                        page.eval(&script);
+                    }
                     let host_and_entries = {
                         let browser = self.browser.borrow();
                         browser
@@ -874,30 +1289,36 @@ impl AppCore {
                 self.request_repaint();
             },
             WebEvent::DownloadCompleted(url, success) => {
-                let mut browser = self.browser.borrow_mut();
-                if let Some(entry) = browser
-                    .store
-                    .downloads
-                    .iter_mut()
-                    .rev()
-                    .find(|entry| entry.url == url && entry.state == "active")
+                let mut completed_path: Option<String> = None;
                 {
-                    if success {
-                        entry.state = "done".to_owned();
-                        if let Ok(meta) = std::fs::metadata(&entry.path) {
-                            entry.received = meta.len();
-                            entry.total = meta.len();
+                    let mut browser = self.browser.borrow_mut();
+                    if let Some(entry) = browser
+                        .store
+                        .downloads
+                        .iter_mut()
+                        .rev()
+                        .find(|entry| entry.url == url && entry.state == "active")
+                    {
+                        if success {
+                            entry.state = "done".to_owned();
+                            if let Ok(meta) = std::fs::metadata(&entry.path) {
+                                entry.received = meta.len();
+                                entry.total = meta.len();
+                            }
+                            completed_path = Some(entry.path.clone());
+                        } else {
+                            entry.state = "failed".to_owned();
+                            if entry.error.is_empty() {
+                                entry.error = "загрузка прервана".to_owned();
+                            }
                         }
-                    } else {
-                        entry.state = "failed".to_owned();
-                        if entry.error.is_empty() {
-                            entry.error = "загрузка прервана".to_owned();
-                        }
+                        entry.finished = crate::timeutil::now_unix();
+                        browser.store.mark_downloads_dirty();
                     }
-                    entry.finished = crate::timeutil::now_unix();
-                    browser.store.mark_downloads_dirty();
                 }
-                drop(browser);
+                if let Some(path) = completed_path {
+                    self.auto_open_download(&path);
+                }
                 self.request_repaint();
             },
             WebEvent::SiteDataCleared => {
@@ -922,6 +1343,14 @@ impl AppCore {
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                     return;
                 };
+                if value.get("ww").and_then(|v| v.as_str()) == Some("dirty") {
+                    let dirty = value.get("dirty").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let mut browser = self.browser.borrow_mut();
+                    if let Some(index) = browser.tab_index_by_page(tab_id) {
+                        browser.tabs[index].dirty = dirty;
+                    }
+                    return;
+                }
                 if value.get("ww").and_then(|v| v.as_str()) == Some("shortcut") {
                     let action = match value.get("action").and_then(|v| v.as_str()) {
                         Some("new-tab") => Some(Action::NewTab),
@@ -1009,20 +1438,29 @@ impl AppCore {
                 browser.update_checking = false;
                 browser.settings.last_update_check = crate::timeutil::now_unix();
                 browser.settings.save();
+                let mut auto_download = false;
                 match result {
                     Ok(Some(info)) => {
                         browser.update_status = format!("Доступна версия {}", info.version);
                         browser.update_info = Some(info);
+                        if browser.settings.auto_update && !browser.auto_update_triggered {
+                            browser.auto_update_triggered = true;
+                            auto_download = true;
+                        }
                     },
                     Ok(None) => {
                         browser.update_status = format!("Установлена последняя версия ({})", crate::VERSION);
                         browser.update_info = None;
+                        browser.auto_update_triggered = false;
                     },
                     Err(err) => {
                         browser.update_status = format!("Не удалось проверить обновления: {err}");
                     },
                 }
                 drop(browser);
+                if auto_download {
+                    self.perform(Action::DownloadUpdate);
+                }
                 self.request_repaint();
             },
             WebEvent::FilterUpdated(result) => {
@@ -1045,6 +1483,87 @@ impl AppCore {
                 }
                 drop(browser);
                 self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            WebEvent::AudioState(tab_id, playing) => {
+                let mut browser = self.browser.borrow_mut();
+                if let Some(index) = browser.tab_index_by_page(tab_id) {
+                    browser.tabs[index].audio_playing = playing;
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            WebEvent::PermissionRequested {
+                tab_id,
+                request_id,
+                host,
+                kind,
+            } => {
+                let mut browser = self.browser.borrow_mut();
+                browser.pending_permission = Some(PendingPermissionPrompt {
+                    tab_id,
+                    request_id,
+                    host,
+                    kind,
+                });
+                drop(browser);
+                self.request_repaint();
+            },
+            WebEvent::Cookies(_tab_id, uri, list) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.cookies_uri = uri;
+                browser.cookies_status = format!("Найдено cookie: {}", list.len());
+                browser.cookies_view = list;
+                drop(browser);
+                self.request_repaint();
+            },
+            WebEvent::PageSource(tab_id, html) => {
+                let url = {
+                    let browser = self.browser.borrow();
+                    browser
+                        .tab_index_by_page(tab_id)
+                        .and_then(|index| browser.tabs[index].url.as_ref().map(|url| url.to_string()))
+                        .unwrap_or_default()
+                };
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.source_view = Some((url, html));
+                }
+                self.new_tab();
+                self.open_internal("source");
+            },
+            WebEvent::SearchSuggestions(query, list) => {
+                let mut browser = self.browser.borrow_mut();
+                if browser.omni_provider_query == query {
+                    browser.omni_provider_pending = false;
+                    browser.omni_provider_suggestions = list;
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            WebEvent::BreachChecked(password, result) => {
+                let mut browser = self.browser.borrow_mut();
+                let _ = password;
+                browser.password_status = match result {
+                    Ok(0) => "Пароль не найден в утечках HaveIBeenPwned".to_owned(),
+                    Ok(count) => format!("Пароль встречается в утечках {count} раз — смените его"),
+                    Err(err) => format!("Не удалось проверить пароль: {err}"),
+                };
+                drop(browser);
+                self.request_repaint();
+            },
+            WebEvent::SafeBrowsingResult { url, host, bad } => {
+                if bad {
+                    if let Some(page) = self.active_page() {
+                        page.stop();
+                    }
+                    let mut browser = self.browser.borrow_mut();
+                    browser.safe_browsing_warning = Some((
+                        url,
+                        format!("Домен {host} найден в базе фишинговых сайтов Phishing.Database. Не вводите пароли и данные карт на этом сайте."),
+                    ));
+                    drop(browser);
+                }
                 self.request_repaint();
             },
         }
@@ -1438,10 +1957,34 @@ impl AppCore {
         self.request_repaint();
         let queue = self.web_queue.clone();
         let ctx = self.egui_ctx.clone();
+        let extra = self.browser.borrow().settings.filter_subscriptions.clone();
         std::thread::spawn(move || {
-            let result = crate::adblock::update_filter_lists();
+            let result = crate::adblock::update_filter_lists(&extra);
             crate::webview::push(&queue, WebEvent::FilterUpdated(result), &ctx);
         });
+    }
+
+    fn auto_open_download(&self, path: &str) {
+        let list = self.browser.borrow().settings.auto_open_downloads.clone();
+        if list.trim().is_empty() {
+            return;
+        }
+        let ext = std::path::Path::new(path)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext.is_empty() {
+            return;
+        }
+        let wanted = list
+            .split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+            .map(|item| item.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|item| !item.is_empty())
+            .any(|item| item == ext);
+        if wanted {
+            crate::filedialog::open_path(path);
+        }
     }
 
     fn downloads_dir(&self) -> std::path::PathBuf {
@@ -1559,6 +2102,19 @@ impl AppCore {
         };
         self.sync_tabs();
         self.update_window_title();
+        let newtab = {
+            let browser = self.browser.borrow();
+            let url = browser.settings.newtab_url.trim().to_owned();
+            if url.is_empty() {
+                None
+            } else {
+                normalize_url(&url, &browser.settings)
+            }
+        };
+        if let Some(url) = newtab {
+            let index = self.browser.borrow().active;
+            self.navigate_index(index, url);
+        }
         self.request_repaint();
         id
     }
@@ -1823,7 +2379,12 @@ impl AppCore {
     // ── Session ───────────────────────────────────────────────────────────
 
     fn session_path() -> std::path::PathBuf {
-        profile_dir().join("session.json")
+        let id = crate::app::window_id();
+        if id == "main" || id.is_empty() {
+            profile_dir().join("session.json")
+        } else {
+            profile_dir().join(format!("session-{id}.json"))
+        }
     }
 
     pub fn save_session(&self) {
@@ -1841,6 +2402,10 @@ impl AppCore {
                 tabs.push(SessionTab {
                     url: url.to_string(),
                     title: tab.title.clone(),
+                    pinned: tab.pinned,
+                    group: tab.group.clone(),
+                    muted: tab.muted,
+                    zoom: tab.zoom,
                 });
             }
         }
@@ -1862,10 +2427,21 @@ impl AppCore {
         let Ok(session) = serde_json::from_str::<SessionFile>(&raw) else {
             return;
         };
-        let saved: Vec<(Url, String)> = session
+        let saved: Vec<(Url, String, bool, String, bool, f32)> = session
             .tabs
             .iter()
-            .filter_map(|tab| Url::parse(&tab.url).ok().map(|url| (url, tab.title.clone())))
+            .filter_map(|tab| {
+                Url::parse(&tab.url).ok().map(|url| {
+                    (
+                        url,
+                        tab.title.clone(),
+                        tab.pinned,
+                        tab.group.clone(),
+                        tab.muted,
+                        tab.zoom,
+                    )
+                })
+            })
             .collect();
         if saved.is_empty() {
             return;
@@ -1873,7 +2449,7 @@ impl AppCore {
         let active_index = {
             let mut browser = self.browser.borrow_mut();
             browser.tabs.clear();
-            for (url, title) in saved {
+            for (url, title, pinned, group, muted, zoom) in saved {
                 let id = browser.next_id;
                 browser.next_id += 1;
                 let mut tab = Tab::new(id);
@@ -1886,6 +2462,12 @@ impl AppCore {
                 }
                 tab.url = Some(url);
                 tab.load_status = LoadStatus::Complete;
+                tab.pinned = pinned;
+                tab.group = group;
+                tab.muted = muted;
+                if zoom.is_finite() && zoom > 0.0 {
+                    tab.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
+                }
                 browser.tabs.push(tab);
             }
             let active = session.active.min(browser.tabs.len() - 1);
@@ -2123,6 +2705,10 @@ impl AppCore {
                         tab.zoom = target_zoom;
                     }
                 }
+                if self.browser.borrow().tabs.get(index).is_some_and(|tab| tab.muted) {
+                    page.set_muted(true);
+                }
+                self.load_extensions();
                 self.sync_tabs();
                 self.update_window_title();
                 self.request_repaint();
@@ -2148,8 +2734,40 @@ impl AppCore {
     // ── Navigation ────────────────────────────────────────────────────────
 
     pub fn navigate_active(self: &Rc<Self>, input: &str) {
-        let settings = self.browser.borrow().settings.clone();
-        let Some(url) = normalize_url(input, &settings) else {
+        let (settings, private, keyword_url) = {
+            let browser = self.browser.borrow();
+            let private = browser.active_tab().is_some_and(|tab| tab.private);
+            let text = input.trim();
+            let first = text.split_whitespace().next().unwrap_or("");
+            let keyword = if first.is_empty() {
+                None
+            } else {
+                browser
+                    .store
+                    .bookmarks
+                    .iter()
+                    .find(|bookmark| {
+                        !bookmark.folder
+                            && !bookmark.keyword.is_empty()
+                            && bookmark.keyword.eq_ignore_ascii_case(first.trim_start_matches('@'))
+                    })
+                    .map(|bookmark| {
+                        let rest = text[first.len()..].trim();
+                        if rest.is_empty() {
+                            bookmark.url.clone()
+                        } else {
+                            format!("{}?q={}", bookmark.url, url::form_urlencoded::byte_serialize(rest.as_bytes()).collect::<String>())
+                        }
+                    })
+            };
+            (browser.settings.clone(), private, keyword)
+        };
+        let url = if let Some(keyword) = keyword_url {
+            Url::parse(&keyword).ok()
+        } else {
+            normalize_url_for(input, &settings, private)
+        };
+        let Some(url) = url else {
             return;
         };
         let index = self.browser.borrow().active;
@@ -2202,6 +2820,13 @@ impl AppCore {
             Some("downloads") => "Загрузки",
             Some("passwords") => "Пароли",
             Some("memory") => "Память",
+            Some("recent") => "Недавно закрытые",
+            Some("permissions") => "Разрешения сайтов",
+            Some("cookies") => "Cookie",
+            Some("site") => "Настройки сайта",
+            Some("extensions") => "Расширения",
+            Some("userscripts") => "Скрипты и стили",
+            Some("source") => "Исходный код",
             _ => "Waterwolf",
         }
     }
@@ -2362,6 +2987,7 @@ impl AppCore {
             return;
         }
         let mut finished = Vec::new();
+        let mut open_paths: Vec<String> = Vec::new();
         let mut dirty = false;
         let now = crate::timeutil::now_unix();
         let progress: Vec<(u64, u64, u64, crate::download::DownloadState)> = browser
@@ -2394,6 +3020,7 @@ impl AppCore {
                         if entry.total == 0 {
                             entry.total = entry.received;
                         }
+                        open_paths.push(entry.path.clone());
                         finished.push(id);
                         dirty = true;
                     },
@@ -2420,6 +3047,10 @@ impl AppCore {
         }
         if dirty {
             browser.store.mark_downloads_dirty();
+        }
+        drop(browser);
+        for path in open_paths {
+            self.auto_open_download(&path);
         }
     }
 
@@ -2605,8 +3236,20 @@ impl AppCore {
         page.set_zoom(new_zoom);
         {
             let mut browser = self.browser.borrow_mut();
+            let host = browser
+                .active_tab()
+                .and_then(|tab| tab.url.as_ref())
+                .and_then(|url| url.host_str().map(str::to_owned));
             if let Some(tab) = browser.active_tab_mut() {
                 tab.zoom = new_zoom;
+            }
+            if let Some(host) = host {
+                let default_zoom = browser.settings.default_zoom;
+                if (new_zoom - default_zoom).abs() < 0.001 {
+                    browser.permissions.set_zoom(&host, None);
+                } else {
+                    browser.permissions.set_zoom(&host, Some(new_zoom));
+                }
             }
         }
         self.request_repaint();
@@ -2704,6 +3347,249 @@ impl AppCore {
         }
     }
 
+    fn aux_page(self: &Rc<Self>) -> Option<Rc<Page>> {
+        if let Some(page) = self.active_page() {
+            return Some(page);
+        }
+        if let Some(page) = self.aux_pages.borrow().first().cloned() {
+            return Some(page);
+        }
+        let window = self.window()?;
+        let settings_snapshot = self.browser.borrow().settings.clone();
+        let page = {
+            let mut context = self.web_context.borrow_mut();
+            let environment = self.web_environment.borrow().clone();
+            Page::new(
+                window.as_ref(),
+                &mut context,
+                "about:blank",
+                u64::MAX,
+                self.web_queue.clone(),
+                self.egui_ctx.clone(),
+                &settings_snapshot,
+                environment.as_ref(),
+                self.download_config.clone(),
+                false,
+            )
+        };
+        if let Ok(page) = page {
+            self.aux_pages.borrow_mut().push(page.clone());
+            Some(page)
+        } else {
+            None
+        }
+    }
+
+    fn open_internal_tab(self: &Rc<Self>, page: &str) {
+        self.new_tab();
+        self.open_internal(page);
+    }
+
+    fn set_permission_decision(&self, host: &str, kind: &str, allow: bool) {
+        let mut browser = self.browser.borrow_mut();
+        browser.permissions.set(host, kind, allow);
+        crate::webview::set_permission_decision(host, kind, allow);
+    }
+
+    pub fn save_last_closed_window(&self) {
+        let browser = self.browser.borrow();
+        let tabs: Vec<serde_json::Value> = browser
+            .tabs
+            .iter()
+            .filter(|tab| !tab.private)
+            .filter_map(|tab| {
+                tab.url.as_ref().map(|url| {
+                    serde_json::json!({"url": url.to_string(), "title": tab.title, "pinned": tab.pinned})
+                })
+            })
+            .collect();
+        if tabs.is_empty() {
+            return;
+        }
+        let body = serde_json::json!({"tabs": tabs, "closed_at": crate::timeutil::now_unix()}).to_string();
+        let _ = std::fs::write(profile_dir().join("last_closed_window.json"), body);
+    }
+
+    fn refresh_adblock_settings(&self) {
+        let browser = self.browser.borrow();
+        crate::webview::sync_permission_store(&browser.permissions);
+        crate::adblock::set_allowlist(browser.settings.adblock_allowlist.clone());
+    }
+
+    fn load_extensions(self: &Rc<Self>) {
+        if !self.browser.borrow().settings.extensions_enabled {
+            return;
+        }
+        if self.browser.borrow().extensions_loaded {
+            return;
+        }
+        let dir = profile_dir().join("extensions");
+        let _ = std::fs::create_dir_all(&dir);
+        let mut folders: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && path.join("manifest.json").is_file() {
+                    folders.push(path);
+                }
+            }
+        }
+        folders.sort();
+        if folders.is_empty() {
+            self.browser.borrow_mut().extensions_loaded = true;
+            return;
+        }
+        let Some(page) = self.aux_page() else {
+            return;
+        };
+        let mut loaded = 0usize;
+        for folder in &folders {
+            if page.add_browser_extension(
+                &folder.to_string_lossy(),
+                self.web_queue.clone(),
+                self.egui_ctx.clone(),
+            ) {
+                loaded += 1;
+            }
+        }
+        let mut browser = self.browser.borrow_mut();
+        browser.extensions_loaded = true;
+        browser.extensions_status = format!("Загружено расширений: {loaded} из {}", folders.len());
+        drop(browser);
+        self.request_repaint();
+    }
+
+    fn apply_ui_scale(&self, scale: f32) {
+        self.egui_ctx.set_zoom_factor(scale.clamp(0.75, 1.5));
+        self.request_repaint();
+    }
+
+    fn check_safe_browsing(self: &Rc<Self>, url_text: &str) {
+        let (enabled, host, checked, allowed) = {
+            let browser = self.browser.borrow();
+            let parsed = Url::parse(url_text).ok();
+            let scheme = parsed.as_ref().map(|url| url.scheme().to_owned()).unwrap_or_default();
+            let host = parsed
+                .as_ref()
+                .and_then(|url| url.host_str().map(|host| host.to_ascii_lowercase()))
+                .unwrap_or_default();
+            if !browser.settings.safe_browsing || host.is_empty() {
+                return;
+            }
+            if scheme != "http" && scheme != "https" {
+                return;
+            }
+            if host == "localhost"
+                || host == "::1"
+                || host == "127.0.0.1"
+                || host.starts_with("192.168.")
+                || host.starts_with("10.")
+                || host.starts_with("172.16.")
+                || host.starts_with("172.17.")
+                || host.starts_with("172.18.")
+                || host.starts_with("172.19.")
+                || host.starts_with("172.2")
+                || host.ends_with(".local")
+                || host.parse::<std::net::IpAddr>().is_ok()
+            {
+                return;
+            }
+            (
+                true,
+                host.clone(),
+                browser.safe_browsing_checked.contains(&host),
+                browser.safe_browsing_allow.contains(&host),
+            )
+        };
+        if !enabled || checked || allowed {
+            return;
+        }
+        {
+            let mut browser = self.browser.borrow_mut();
+            browser.safe_browsing_checked.insert(host.clone());
+        }
+        let queue = self.web_queue.clone();
+        let ctx = self.egui_ctx.clone();
+        let url = url_text.to_owned();
+        std::thread::spawn(move || {
+            let endpoint = format!(
+                "https://phish.sinking.yachts/v2/check/{}",
+                url::form_urlencoded::byte_serialize(host.as_bytes()).collect::<String>()
+            );
+            let bad = match crate::net::http_get(&endpoint, Some("application/json"), 4096) {
+                Ok(bytes) => {
+                    let body = String::from_utf8_lossy(&bytes).trim().to_ascii_lowercase();
+                    body == "true" || body.contains("\"true\"")
+                },
+                Err(_) => false,
+            };
+            crate::webview::push(
+                &queue,
+                WebEvent::SafeBrowsingResult { url, host, bad },
+                &ctx,
+            );
+        });
+    }
+
+    fn request_search_suggestions(self: &Rc<Self>, query: String) {
+        let query = query.trim().to_owned();
+        if query.is_empty() {
+            let mut browser = self.browser.borrow_mut();
+            browser.omni_provider_pending = false;
+            browser.omni_provider_query.clear();
+            browser.omni_provider_suggestions.clear();
+            return;
+        }
+        {
+            let mut browser = self.browser.borrow_mut();
+            if browser.omni_provider_pending && browser.omni_provider_query == query {
+                return;
+            }
+            browser.omni_provider_query = query.clone();
+            browser.omni_provider_pending = true;
+        }
+        let (template, name) = {
+            let browser = self.browser.borrow();
+            (browser.settings.search_template.clone(), browser.settings.search_name.clone())
+        };
+        let queue = self.web_queue.clone();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let encoded: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+            let (url, is_json) = if template.contains("google.") {
+                (format!("https://suggestqueries.google.com/complete/search?client=firefox&q={encoded}"), true)
+            } else if template.contains("bing.") {
+                (format!("https://api.bing.com/osjson.aspx?query={encoded}"), true)
+            } else if template.contains("duckduckgo.") {
+                (format!("https://duckduckgo.com/ac/?q={encoded}&type=list"), true)
+            } else {
+                let _ = name;
+                (String::new(), false)
+            };
+            let mut suggestions: Vec<String> = Vec::new();
+            if !url.is_empty() {
+                if let Ok(bytes) = crate::net::http_get(&url, None, 256 * 1024) {
+                    let text = String::from_utf8_lossy(&bytes);
+                    if is_json {
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if let Some(list) = value.get(1).and_then(|v| v.as_array()) {
+                                for item in list {
+                                    if let Some(text) = item.as_str() {
+                                        suggestions.push(text.to_owned());
+                                    } else if let Some(text) = item.get("phrase").and_then(|v| v.as_str()) {
+                                        suggestions.push(text.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            suggestions.truncate(8);
+            crate::webview::push(&queue, WebEvent::SearchSuggestions(query, suggestions), &ctx);
+        });
+    }
+
     // ── Actions ───────────────────────────────────────────────────────────
 
     pub fn perform(self: &Rc<Self>, action: Action) {
@@ -2714,11 +3600,29 @@ impl AppCore {
             Action::NewPrivateTab => {
                 self.new_private_tab();
             },
-            Action::CloseTab(id) => self.close_tab(id),
-            Action::CloseActiveTab => {
-                let id = self.browser.borrow().active_tab().map(|tab| tab.id);
-                if let Some(id) = id {
+            Action::CloseTab(id) => {
+                let dirty = self.browser.borrow().tabs.iter().any(|tab| tab.id == id && tab.dirty);
+                if dirty {
+                    self.browser.borrow_mut().confirm_close_tab = Some(id);
+                    self.request_repaint();
+                } else {
                     self.close_tab(id);
+                }
+            },
+            Action::CloseActiveTab => {
+                let (id, dirty) = self
+                    .browser
+                    .borrow()
+                    .active_tab()
+                    .map(|tab| (tab.id, tab.dirty))
+                    .unwrap_or((0, false));
+                if id != 0 {
+                    if dirty {
+                        self.browser.borrow_mut().confirm_close_tab = Some(id);
+                        self.request_repaint();
+                    } else {
+                        self.close_tab(id);
+                    }
                 }
             },
             Action::ActivateTab(id) => {
@@ -3037,9 +3941,35 @@ impl AppCore {
                 host,
                 username,
                 password,
+                title,
+                notes,
+                totp_secret,
             } => {
                 let mut browser = self.browser.borrow_mut();
                 if browser.passwords.add_or_update(&host, &username, &password) {
+                    let normalized = crate::passwords::normalize_host(&host);
+                    if let Some(entry) = browser
+                        .passwords
+                        .entries
+                        .iter()
+                        .find(|entry| entry.host == normalized && entry.username == username.trim())
+                        .map(|entry| entry.id.clone())
+                    {
+                        if !title.trim().is_empty()
+                            || !notes.trim().is_empty()
+                            || !totp_secret.trim().is_empty()
+                        {
+                            browser.passwords.update_entry(
+                                &entry,
+                                &host,
+                                &username,
+                                &password,
+                                &title,
+                                &notes,
+                                &totp_secret,
+                            );
+                        }
+                    }
                     browser.password_status = format!(
                         "Пароль для {} сохранён (зашифрован DPAPI)",
                         crate::passwords::normalize_host(&host)
@@ -3047,6 +3977,9 @@ impl AppCore {
                     browser.password_host_input.clear();
                     browser.password_user_input.clear();
                     browser.password_pass_input.clear();
+                    browser.password_title_input.clear();
+                    browser.password_notes_input.clear();
+                    browser.password_totp_input.clear();
                 } else {
                     browser.password_status =
                         "Укажите сайт и пароль (или такая запись уже есть)".to_owned();
@@ -3320,6 +4253,1302 @@ impl AppCore {
                 } else {
                     self.enter_fullscreen();
                 }
+            },
+            Action::NewWindow => {
+                crate::app::launch_new_window(&[], false, None, None, false);
+            },
+            Action::NewPrivateWindow => {
+                crate::app::launch_new_window(&[], true, None, None, false);
+            },
+            Action::NewGuestWindow => {
+                crate::app::launch_guest_window();
+            },
+            Action::MoveTabToNewWindow(id) => {
+                let url = self
+                    .browser
+                    .borrow()
+                    .tabs
+                    .iter()
+                    .find(|tab| tab.id == id)
+                    .and_then(|tab| tab.url.as_ref().map(|url| url.to_string()));
+                if let Some(url) = url {
+                    crate::app::launch_new_window(&[url], false, None, None, false);
+                    self.close_tab(id);
+                }
+            },
+            Action::ReopenClosedWindow => {
+                crate::app::launch_new_window(&[], false, None, None, true);
+            },
+            Action::SwitchProfile(name) => {
+                if crate::app::launch_profile(&name) {
+                    self.browser.borrow_mut().quit_requested = true;
+                    self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            },
+            Action::CreateProfile(name) => {
+                match crate::profiles::create(&name) {
+                    Ok(clean) => {
+                        let mut browser = self.browser.borrow_mut();
+                        browser.notice = format!("Профиль «{clean}» создан");
+                        browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                        browser.settings_profile_new_name.clear();
+                    },
+                    Err(err) => {
+                        let mut browser = self.browser.borrow_mut();
+                        browser.notice = err;
+                        browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                    },
+                }
+                self.request_repaint();
+            },
+            Action::DeleteProfile(name) => {
+                let active = crate::app::active_profile_name();
+                let message = if name == active {
+                    "Нельзя удалить профиль, который сейчас открыт".to_owned()
+                } else {
+                    match crate::profiles::delete(&name) {
+                        Ok(()) => format!("Профиль «{name}» удалён"),
+                        Err(err) => err,
+                    }
+                };
+                let mut browser = self.browser.borrow_mut();
+                browser.notice = message;
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::InstallSiteApp { url, title } => {
+                #[cfg(target_os = "windows")]
+                {
+                    let name = if title.trim().is_empty() { "Waterwolf App".to_owned() } else { title.trim().to_owned() };
+                    let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+                    let script = format!(
+                        "$ws = New-Object -ComObject WScript.Shell; $dir = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\Waterwolf Apps'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $desk = [Environment]::GetFolderPath('Desktop'); foreach ($base in @($dir, $desk)) {{ $lnk = $ws.CreateShortcut((Join-Path $base '{name}.lnk')); $lnk.TargetPath = '{exe}'; $lnk.Arguments = '--app={url}'; $lnk.WorkingDirectory = Split-Path '{exe}'; $lnk.Save() }}",
+                        name = name.replace('\'', "''"),
+                        exe = exe.replace('\'', "''"),
+                        url = url.replace('\'', "''"),
+                    );
+                    let _ = std::process::Command::new("powershell")
+                        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+                        .spawn();
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = format!("Приложение «{name}» добавлено на рабочий стол и в меню «Пуск»");
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = (url, title);
+                }
+                self.request_repaint();
+            },
+            Action::OpenAppWindow(url) => {
+                crate::app::launch_new_window(&[], false, None, Some(&url), false);
+            },
+            Action::TogglePinTab(id) => {
+                let mut browser = self.browser.borrow_mut();
+                if let Some(index) = browser.tab_index(id) {
+                    browser.tabs[index].pinned = !browser.tabs[index].pinned;
+                    browser.session_dirty = true;
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetTabGroup { id, group } => {
+                let mut browser = self.browser.borrow_mut();
+                if let Some(index) = browser.tab_index(id) {
+                    browser.tabs[index].group = group.trim().to_owned();
+                    browser.session_dirty = true;
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::ToggleMuteTab(id) => {
+                let (page, muted) = {
+                    let mut browser = self.browser.borrow_mut();
+                    if let Some(index) = browser.tab_index(id) {
+                        browser.tabs[index].muted = !browser.tabs[index].muted;
+                        (browser.tabs[index].webview.clone(), browser.tabs[index].muted)
+                    } else {
+                        (None, false)
+                    }
+                };
+                if let Some(page) = page {
+                    page.set_muted(muted);
+                }
+                self.request_repaint();
+            },
+            Action::OpenTabSearch => {
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.tab_search_open = true;
+                    browser.tab_search_query.clear();
+                    browser.menu_open = false;
+                    browser.webview_focused = false;
+                    browser.address_editing = false;
+                    browser.surrender_focus = true;
+                }
+                self.sync_tabs();
+                self.focus_chrome();
+                self.request_repaint();
+            },
+            Action::CloseTabSearch => {
+                self.browser.borrow_mut().tab_search_open = false;
+                self.browser.borrow_mut().tab_search_query.clear();
+                self.request_repaint();
+            },
+            Action::ConfirmCloseTab(id) => {
+                self.browser.borrow_mut().confirm_close_tab = None;
+                self.close_tab(id);
+            },
+            Action::CancelCloseTab => {
+                self.browser.borrow_mut().confirm_close_tab = None;
+                self.request_repaint();
+            },
+            Action::ViewSource => {
+                if let Some(page) = self.active_page() {
+                    page.fetch_source(self.web_queue.clone(), self.egui_ctx.clone());
+                } else {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = "Нет загруженной страницы для просмотра исходного кода".to_owned();
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                }
+            },
+            Action::ReaderMode => {
+                if let Some(page) = self.active_page() {
+                    page.eval(crate::compat::reader_script());
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = "Режим чтения включён; повторное нажатие вернёт страницу".to_owned();
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                }
+            },
+            Action::TranslatePage(lang) => {
+                let url = self
+                    .browser
+                    .borrow()
+                    .active_tab()
+                    .and_then(|tab| tab.url.as_ref().map(|url| url.to_string()));
+                if let Some(url) = url {
+                    let encoded: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
+                    let target = format!("https://translate.google.com/translate?sl=auto&tl={lang}&u={encoded}");
+                    let index = self.browser.borrow().active;
+                    if let Ok(parsed) = Url::parse(&target) {
+                        self.navigate_index(index, parsed);
+                    }
+                }
+            },
+            Action::PictureInPicture => {
+                if let Some(page) = self.active_page() {
+                    page.eval(crate::compat::pip_script());
+                }
+            },
+            Action::PrintSelection => {
+                if let Some(page) = self.active_page() {
+                    page.eval(crate::compat::print_selection_script());
+                }
+            },
+            Action::SavePageHtml | Action::SavePageMhtml => {
+                let mhtml = matches!(action, Action::SavePageMhtml);
+                let Some(page) = self.active_page() else {
+                    return;
+                };
+                let Some(window) = self.window() else {
+                    return;
+                };
+                let stem = self.safe_file_stem("page");
+                let name = format!("{stem}.{}", if mhtml { "mhtml" } else { "html" });
+                if let Some(path) = crate::filedialog::pick_save_path(window.as_ref(), &name) {
+                    page.save_page(&path.to_string_lossy(), mhtml, self.web_queue.clone(), self.egui_ctx.clone());
+                }
+            },
+            Action::OpenFileDialog => {
+                let Some(window) = self.window() else {
+                    return;
+                };
+                let filters: Vec<String> = vec![
+                    "html".to_owned(),
+                    "htm".to_owned(),
+                    "xhtml".to_owned(),
+                    "pdf".to_owned(),
+                    "txt".to_owned(),
+                ];
+                if let Some(paths) = crate::filedialog::pick_files(window.as_ref(), &filters, true, false) {
+                    for path in paths {
+                        if let Ok(url) = Url::from_file_path(&path) {
+                            self.open_url_new_tab(url.as_str());
+                        }
+                    }
+                }
+            },
+            Action::HardReload => {
+                if let Some(page) = self.active_page() {
+                    page.hard_reload();
+                }
+            },
+            Action::ToggleCaretBrowsing => {
+                let mut browser = self.browser.borrow_mut();
+                let caret = !browser.settings.caret_browsing;
+                let reduced = browser.settings.reduced_motion;
+                browser.settings.set_ui_toggles(reduced, caret);
+                browser.notice = if caret { "Режим каретки включён".to_owned() } else { "Режим каретки выключен".to_owned() };
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::CopyLink => {
+                let url = self
+                    .browser
+                    .borrow()
+                    .active_tab()
+                    .and_then(|tab| tab.url.as_ref().map(|url| url.to_string()));
+                if let Some(url) = url {
+                    self.egui_ctx.copy_text(url);
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = "Ссылка скопирована".to_owned();
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(2));
+                }
+            },
+            Action::RequestSuggestions(query) => {
+                self.request_search_suggestions(query);
+            },
+            Action::AddCustomSearchEngine { name, keyword, template } => {
+                let template = template.trim().to_owned();
+                if template.is_empty() {
+                    return;
+                }
+                let template = if template.contains("%s") { template } else { format!("{template}%s") };
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.custom_search_engines.push(crate::settings::SearchEngineDef {
+                    name: if name.trim().is_empty() { "Поиск".to_owned() } else { name.trim().to_owned() },
+                    keyword: keyword.trim().trim_start_matches('@').to_owned(),
+                    template,
+                });
+                browser.settings.save();
+                browser.settings_engine_name_input.clear();
+                browser.settings_engine_keyword_input.clear();
+                browser.settings_engine_template_input.clear();
+                browser.notice = "Поисковик добавлен".to_owned();
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::RemoveCustomSearchEngine(index) => {
+                let mut browser = self.browser.borrow_mut();
+                if index < browser.settings.custom_search_engines.len() {
+                    browser.settings.custom_search_engines.remove(index);
+                    browser.settings.save();
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetPrivateSearch { template, name } => {
+                self.browser.borrow_mut().settings.set_private_search(&template, &name);
+                self.request_repaint();
+            },
+            Action::AddBookmark { url, title, parent } => {
+                let mut browser = self.browser.borrow_mut();
+                let id = browser.store.add_bookmark(&url, &title, &parent);
+                browser.store.save_if_dirty();
+                browser.bookmark_edit = None;
+                browser.notice = if browser.store.bookmark_by_id(&id).is_some() {
+                    "Закладка добавлена".to_owned()
+                } else {
+                    "Не удалось добавить закладку".to_owned()
+                };
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::AddBookmarkFolder { name, parent } => {
+                let mut browser = self.browser.borrow_mut();
+                let id = browser.store.add_bookmark_folder(&name, &parent);
+                browser.store.save_if_dirty();
+                browser.bookmark_folder = id;
+                browser.bookmark_edit = None;
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::UpdateBookmark { id, title, url, keyword, parent } => {
+                let mut browser = self.browser.borrow_mut();
+                browser.store.update_bookmark(&id, &title, &url, &keyword, &parent);
+                browser.store.save_if_dirty();
+                browser.bookmark_edit = None;
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::RemoveBookmarkById(id) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.store.remove_bookmark_by_id(&id);
+                browser.store.save_if_dirty();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::OpenAllBookmarks(parent) => {
+                let urls = {
+                    let browser = self.browser.borrow();
+                    let mut out: Vec<String> = Vec::new();
+                    fn collect(store: &crate::store::Store, parent: &str, out: &mut Vec<String>) {
+                        for item in store.bookmarks_in(parent) {
+                            if item.folder {
+                                collect(store, &item.id, out);
+                            } else if item.url.starts_with("http") {
+                                out.push(item.url.clone());
+                            }
+                        }
+                    }
+                    collect(&browser.store, &parent, &mut out);
+                    out
+                };
+                for url in urls {
+                    self.open_url_new_tab(&url);
+                }
+            },
+            Action::SetBookmarkFolder(id) => {
+                self.browser.borrow_mut().bookmark_folder = id;
+                self.request_repaint();
+            },
+            Action::ToggleBookmarksBar => {
+                let mut browser = self.browser.borrow_mut();
+                let show = !browser.settings.show_bookmarks_bar;
+                browser.settings.set_show_bookmarks_bar(show);
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::ExportBookmarks => {
+                let Some(window) = self.window() else { return; };
+                if let Some(path) = crate::filedialog::pick_save_path(window.as_ref(), "bookmarks.html") {
+                    let html = crate::transfer::bookmarks_html(&self.browser.borrow().store);
+                    let message = match std::fs::write(&path, html) {
+                        Ok(()) => format!("Закладки сохранены: {}", path.to_string_lossy()),
+                        Err(err) => format!("Не удалось сохранить закладки: {err}"),
+                    };
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = message;
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                }
+            },
+            Action::ImportBookmarks => {
+                let Some(window) = self.window() else { return; };
+                if let Some(paths) = crate::filedialog::pick_files(window.as_ref(), &[], false, false) {
+                    if let Some(path) = paths.first() {
+                        let count = std::fs::read_to_string(path)
+                            .map(|raw| crate::transfer::import_bookmarks_html(&mut self.browser.borrow_mut().store, &raw))
+                            .unwrap_or(0);
+                        self.browser.borrow_mut().store.save_if_dirty();
+                        let mut browser = self.browser.borrow_mut();
+                        browser.notice = format!("Импортировано закладок: {count}");
+                        browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                    }
+                }
+            },
+            Action::ImportFirefoxData => {
+                let result = crate::transfer::import_firefox_data(&mut self.browser.borrow_mut().store);
+                let mut browser = self.browser.borrow_mut();
+                match result {
+                    Ok((history, bookmarks)) => {
+                        browser.notice = format!("Из Firefox импортировано: история {history}, закладки {bookmarks}");
+                        browser.store.save_if_dirty();
+                    },
+                    Err(err) => browser.notice = err,
+                }
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+            },
+            Action::ImportChromiumData => {
+                let result = crate::transfer::import_chromium_data(&mut self.browser.borrow_mut().store);
+                let mut browser = self.browser.borrow_mut();
+                match result {
+                    Ok((history, bookmarks)) => {
+                        browser.notice = format!("Из Chromium-браузеров импортировано: история {history}, закладки {bookmarks}");
+                        browser.store.save_if_dirty();
+                    },
+                    Err(err) => browser.notice = err,
+                }
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+            },
+            Action::ExportHistory => {
+                let Some(window) = self.window() else { return; };
+                if let Some(path) = crate::filedialog::pick_save_path(window.as_ref(), "history.html") {
+                    let text = if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                        crate::transfer::history_json(&self.browser.borrow().store)
+                    } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv")) {
+                        crate::transfer::history_csv(&self.browser.borrow().store)
+                    } else {
+                        crate::transfer::history_html(&self.browser.borrow().store)
+                    };
+                    let message = match std::fs::write(&path, text) {
+                        Ok(()) => format!("История сохранена: {}", path.to_string_lossy()),
+                        Err(err) => format!("Не удалось сохранить историю: {err}"),
+                    };
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = message;
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                }
+            },
+            Action::ImportHistory => {
+                let Some(window) = self.window() else { return; };
+                if let Some(paths) = crate::filedialog::pick_files(window.as_ref(), &[], false, false) {
+                    if let Some(path) = paths.first() {
+                        let raw = std::fs::read_to_string(path).unwrap_or_default();
+                        let count = if raw.trim_start().starts_with('[') {
+                            crate::transfer::import_history_json(&mut self.browser.borrow_mut().store, &raw)
+                        } else {
+                            crate::transfer::import_history_html(&mut self.browser.borrow_mut().store, &raw)
+                        };
+                        self.browser.borrow_mut().store.save_if_dirty();
+                        let mut browser = self.browser.borrow_mut();
+                        browser.notice = format!("Импортировано записей истории: {count}");
+                        browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                    }
+                }
+            },
+            Action::ForgetHistoryHost(host) => {
+                let removed = self.browser.borrow_mut().store.remove_history_host(&host);
+                self.browser.borrow_mut().store.save_if_dirty();
+                let mut browser = self.browser.borrow_mut();
+                browser.notice = format!("Удалено записей сайта {host}: {removed}");
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+            },
+            Action::RemoveHistorySince(seconds) => {
+                let removed = self.browser.borrow_mut().store.remove_history_since(seconds);
+                self.browser.borrow_mut().store.save_if_dirty();
+                let mut browser = self.browser.borrow_mut();
+                browser.notice = format!("Удалено записей истории: {removed}");
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+            },
+            Action::OpenRecent => self.open_internal("recent"),
+            Action::OpenPermissionsPage => self.open_internal("permissions"),
+            Action::OpenCookiesPage => self.open_internal("cookies"),
+            Action::OpenSiteSettingsPage => self.open_internal("site"),
+            Action::FetchCookies(uri) => {
+                let uri = uri.trim().to_owned();
+                if uri.is_empty() {
+                    return;
+                }
+                let uri = if uri.contains("://") { uri } else { format!("https://{uri}/") };
+                if let Some(page) = self.aux_page() {
+                    page.fetch_cookies(&uri, self.web_queue.clone(), self.egui_ctx.clone());
+                    let mut browser = self.browser.borrow_mut();
+                    browser.cookies_status = "Загрузка cookie…".to_owned();
+                }
+            },
+            Action::DeleteCookie { name, uri } => {
+                if let Some(page) = self.aux_page() {
+                    if name.is_empty() {
+                        page.delete_cookies_for_uri(&uri);
+                    } else {
+                        page.delete_cookie(&name, &uri);
+                    }
+                    if !uri.is_empty() {
+                        page.fetch_cookies(&uri, self.web_queue.clone(), self.egui_ctx.clone());
+                    }
+                }
+            },
+            Action::DeleteAllCookies => {
+                if let Some(page) = self.aux_page() {
+                    page.delete_all_cookies();
+                    let mut browser = self.browser.borrow_mut();
+                    browser.cookies_view.clear();
+                    browser.cookies_status = "Все cookie удалены".to_owned();
+                    browser.notice = "Все cookie удалены".to_owned();
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                }
+            },
+            Action::ClearSiteForHost(host) => {
+                let uri = if host.contains("://") { host.clone() } else { format!("https://{host}/") };
+                if let Some(page) = self.aux_page() {
+                    page.delete_cookies_for_uri(&uri);
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = format!("Данные сайта {host} очищены");
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                }
+            },
+            Action::OpenClearData => {
+                let mut browser = self.browser.borrow_mut();
+                browser.clear_data_open = true;
+                browser.menu_open = false;
+                browser.webview_focused = false;
+                browser.surrender_focus = true;
+                drop(browser);
+                self.sync_tabs();
+                self.focus_chrome();
+                self.request_repaint();
+            },
+            Action::CloseClearData => {
+                self.browser.borrow_mut().clear_data_open = false;
+                self.request_repaint();
+            },
+            Action::ApplyClearData => {
+                let options = self.browser.borrow().clear_data.clone();
+                self.browser.borrow_mut().clear_data_open = false;
+                let now = crate::timeutil::now_unix();
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    if options.history {
+                        if options.range_secs == 0 {
+                            browser.store.clear_history();
+                        } else {
+                            browser.store.remove_history_since(options.range_secs);
+                        }
+                    }
+                    if options.downloads {
+                        browser.store.clear_downloads();
+                    }
+                    if options.passwords {
+                        browser.passwords.entries.clear();
+                        browser.passwords.save();
+                    }
+                    if options.autofill {
+                        browser.passwords.autofill.clear();
+                        browser.passwords.save();
+                    }
+                    browser.store.save_if_dirty();
+                    browser.clear_status = "Очистка данных…".to_owned();
+                }
+                if options.cookies || options.cache {
+                    #[cfg(target_os = "windows")]
+                    {
+                        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+                        let mut kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(0);
+                        if options.cookies {
+                            kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_INDEXED_DB
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_SERVICE_WORKERS
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_CACHE_STORAGE
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_FILE_SYSTEMS
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_WEB_SQL
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE
+                                | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_SITE;
+                        }
+                        if options.cache {
+                            kinds |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE;
+                        }
+                        if let Some(page) = self.aux_page() {
+                            let start = if options.range_secs > 0 { (now.saturating_sub(options.range_secs)) as f64 } else { 0.0 };
+                            let end = if options.range_secs > 0 { now as f64 } else { 0.0 };
+                            page.clear_browsing_data(kinds, start, end, self.web_queue.clone(), self.egui_ctx.clone());
+                        }
+                    }
+                }
+                let mut browser = self.browser.borrow_mut();
+                browser.clear_status = "Данные очищены".to_owned();
+                browser.notice = "Очистка данных завершена".to_owned();
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::RespondPermission { request_id, allow, remember } => {
+                let pending = self.browser.borrow().pending_permission.clone();
+                if let Some(pending) = pending {
+                    if pending.request_id == request_id {
+                        if remember {
+                            self.set_permission_decision(&pending.host, &pending.kind, allow);
+                        }
+                        self.browser.borrow_mut().pending_permission = None;
+                    }
+                }
+                crate::webview::complete_permission(request_id, allow);
+                self.request_repaint();
+            },
+            Action::SetSitePermission { host, kind, allow } => {
+                self.set_permission_decision(&host, &kind, allow);
+                self.request_repaint();
+            },
+            Action::RemoveSitePermission { host, kind } => {
+                let snapshot = {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.permissions.remove(&host, &kind);
+                    browser.permissions.clone()
+                };
+                crate::webview::sync_permission_store(&snapshot);
+                self.request_repaint();
+            },
+            Action::ClearSitePermissions => {
+                let snapshot = {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.permissions.clear();
+                    browser.permissions.clone()
+                };
+                crate::webview::sync_permission_store(&snapshot);
+                self.request_repaint();
+            },
+            Action::SetSiteZoom { host, zoom } => {
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.permissions.set_zoom(&host, zoom);
+                    let normalized = crate::permissions::normalize_host(&host);
+                    if browser
+                        .active_tab()
+                        .and_then(|tab| tab.url.as_ref())
+                        .and_then(|url| url.host_str())
+                        .map(crate::permissions::normalize_host)
+                        .as_deref()
+                        == Some(normalized.as_str())
+                    {
+                        if let Some(page) = self.active_page() {
+                            let target = zoom.unwrap_or(browser.settings.default_zoom);
+                            page.set_zoom(target);
+                            if let Some(tab) = browser.active_tab_mut() {
+                                tab.zoom = target;
+                            }
+                        }
+                    }
+                    let host_label = normalized;
+                    browser.notice = match zoom {
+                        Some(z) => format!("Масштаб для {host_label}: {}%", (z * 100.0).round() as i32),
+                        None => format!("Масштаб для {host_label} сброшен"),
+                    };
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                }
+                self.request_repaint();
+            },
+            Action::PauseDownload(id) => {
+                let (url, legacy, active) = {
+                    let browser = self.browser.borrow();
+                    let entry = browser.store.downloads.iter().find(|entry| entry.id == id);
+                    let url = entry.map(|entry| entry.url.clone());
+                    let active = browser.downloads_active.get(&id).cloned();
+                    (url, active.is_none(), active.is_some())
+                };
+                let _ = active;
+                if let Some(handle) = self.browser.borrow().downloads_active.get(&id).cloned() {
+                    handle.pause();
+                } else if let Some(url) = url.as_deref() {
+                    if legacy {
+                        let pages: Vec<Rc<Page>> = self.browser.borrow().tabs.iter().filter_map(|tab| tab.webview.clone()).collect();
+                        for page in pages {
+                            page.pause_download(url, true);
+                        }
+                    }
+                }
+                let mut browser = self.browser.borrow_mut();
+                if let Some(entry) = browser.store.download_mut(id) {
+                    entry.paused = true;
+                    browser.store.mark_downloads_dirty();
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::ResumeDownload(id) => {
+                let url = {
+                    let browser = self.browser.borrow();
+                    if let Some(handle) = browser.downloads_active.get(&id).cloned() {
+                        handle.resume();
+                    }
+                    browser.store.downloads.iter().find(|entry| entry.id == id).map(|entry| entry.url.clone())
+                };
+                if let Some(url) = url.as_deref() {
+                    let pages: Vec<Rc<Page>> = self.browser.borrow().tabs.iter().filter_map(|tab| tab.webview.clone()).collect();
+                    for page in pages {
+                        page.pause_download(url, false);
+                    }
+                }
+                let mut browser = self.browser.borrow_mut();
+                if let Some(entry) = browser.store.download_mut(id) {
+                    entry.paused = false;
+                    browser.store.mark_downloads_dirty();
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::RetryDownload(id) => {
+                let info = {
+                    let browser = self.browser.borrow();
+                    browser.store.downloads.iter().find(|entry| entry.id == id).map(|entry| {
+                        (entry.url.clone(), entry.path.clone(), entry.filename.clone())
+                    })
+                };
+                let Some((url, path, _filename)) = info else { return; };
+                if url.is_empty() || path.is_empty() {
+                    return;
+                }
+                let wake = self.browser.borrow().wake.clone();
+                let handle = crate::download::spawn_download(&url, std::path::PathBuf::from(&path), wake);
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.downloads_active.insert(id, handle);
+                    if let Some(entry) = browser.store.download_mut(id) {
+                        entry.state = "active".to_owned();
+                        entry.received = 0;
+                        entry.total = 0;
+                        entry.error.clear();
+                        entry.paused = false;
+                        entry.started = crate::timeutil::now_unix();
+                        entry.finished = 0;
+                        browser.store.mark_downloads_dirty();
+                    }
+                }
+                self.request_repaint();
+            },
+            Action::CopyDownloadUrl(id) => {
+                let url = self
+                    .browser
+                    .borrow()
+                    .store
+                    .downloads
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .map(|entry| entry.url.clone());
+                if let Some(url) = url {
+                    self.egui_ctx.copy_text(url);
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = "Ссылка на файл скопирована".to_owned();
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(2));
+                }
+            },
+            Action::ClearDownloads => {
+                let handles: Vec<crate::download::DownloadHandle> = self.browser.borrow_mut().downloads_active.drain().map(|(_, handle)| handle).collect();
+                for handle in handles {
+                    handle.cancel();
+                }
+                self.browser.borrow_mut().store.clear_downloads();
+                self.browser.borrow_mut().store.save_if_dirty();
+                self.request_repaint();
+            },
+            Action::ClearFinishedDownloads => {
+                self.browser.borrow_mut().store.clear_finished_downloads();
+                self.browser.borrow_mut().store.save_if_dirty();
+                self.request_repaint();
+            },
+            Action::UpdatePassword { id, host, username, password, title, notes, totp_secret } => {
+                let mut browser = self.browser.borrow_mut();
+                if browser.passwords.update_entry(&id, &host, &username, &password, &title, &notes, &totp_secret) {
+                    browser.password_status = format!("Пароль для {} обновлён", crate::passwords::normalize_host(&host));
+                    browser.password_edit_id = None;
+                    browser.password_host_input.clear();
+                    browser.password_user_input.clear();
+                    browser.password_pass_input.clear();
+                    browser.password_title_input.clear();
+                    browser.password_notes_input.clear();
+                    browser.password_totp_input.clear();
+                    browser.notice = "Пароль обновлён".to_owned();
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                } else {
+                    browser.password_status = "Не удалось обновить пароль: проверьте домен и пароль".to_owned();
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::AddAutofill { kind, label, fields } => {
+                let parsed: Vec<(String, String)> = fields
+                    .lines()
+                    .filter_map(|line| {
+                        let line = line.trim();
+                        if line.is_empty() { return None; }
+                        let (key, value) = line.split_once('=').or_else(|| line.split_once(':'))?;
+                        Some((key.trim().to_owned(), value.trim().to_owned()))
+                    })
+                    .collect();
+                let mut browser = self.browser.borrow_mut();
+                if parsed.is_empty() {
+                    browser.password_status = "Укажите поля в виде key=value (по одному на строку)".to_owned();
+                } else {
+                    browser.passwords.add_autofill(&kind, &label, parsed);
+                    browser.autofill_label.clear();
+                    browser.autofill_fields_input.clear();
+                    browser.password_status = "Данные автозаполнения сохранены".to_owned();
+                    browser.notice = "Данные автозаполнения сохранены".to_owned();
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::RemoveAutofill(id) => {
+                self.browser.borrow_mut().passwords.remove_autofill(&id);
+                self.request_repaint();
+            },
+            Action::GeneratePassword { length, uppercase, digits, symbols } => {
+                let generated = crate::passwords::PasswordVault::generate_password(length, uppercase, digits, symbols);
+                let mut browser = self.browser.borrow_mut();
+                browser.password_pass_input = generated;
+                browser.password_show = true;
+                browser.password_status = "Пароль сгенерирован".to_owned();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::ExportPasswords => {
+                let Some(window) = self.window() else { return; };
+                if let Some(path) = crate::filedialog::pick_save_path(window.as_ref(), "waterwolf-passwords.json") {
+                    let text = if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv")) {
+                        self.browser.borrow().passwords.export_csv()
+                    } else {
+                        self.browser.borrow().passwords.export_json()
+                    };
+                    let message = match std::fs::write(&path, text) {
+                        Ok(()) => format!("Пароли экспортированы: {}", path.to_string_lossy()),
+                        Err(err) => format!("Не удалось экспортировать пароли: {err}"),
+                    };
+                    let mut browser = self.browser.borrow_mut();
+                    browser.password_status = message.clone();
+                    browser.notice = message;
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                }
+            },
+            Action::ImportPasswords => {
+                let Some(window) = self.window() else { return; };
+                if let Some(paths) = crate::filedialog::pick_files(window.as_ref(), &[], false, false) {
+                    if let Some(path) = paths.first() {
+                        let raw = std::fs::read_to_string(path).unwrap_or_default();
+                        let count = if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv")) || !raw.trim_start().starts_with('{') {
+                            self.browser.borrow_mut().passwords.import_csv(&raw)
+                        } else {
+                            self.browser.borrow_mut().passwords.import_json(&raw)
+                        };
+                        let mut browser = self.browser.borrow_mut();
+                        browser.password_status = format!("Импортировано записей: {count}");
+                        browser.notice = format!("Импортировано записей паролей: {count}");
+                        browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                    }
+                }
+            },
+            Action::SetMasterPassword(password) => {
+                let result = crate::passwords::set_master_password(&password);
+                let mut browser = self.browser.borrow_mut();
+                match result {
+                    Ok(()) => {
+                        browser.vault_unlocked = true;
+                        browser.master_password_status = "Мастер-пароль установлен".to_owned();
+                        browser.master_password_input.clear();
+                        browser.notice = "Мастер-пароль установлен".to_owned();
+                    },
+                    Err(err) => browser.master_password_status = err.clone(),
+                }
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::ClearMasterPassword => {
+                match crate::passwords::clear_master_password() {
+                    Ok(()) => {
+                        let mut browser = self.browser.borrow_mut();
+                        browser.vault_unlocked = true;
+                        browser.master_password_status = "Мастер-пароль удалён".to_owned();
+                        browser.notice = "Мастер-пароль удалён".to_owned();
+                        browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                    },
+                    Err(err) => {
+                        self.browser.borrow_mut().master_password_status = err;
+                    },
+                }
+                self.request_repaint();
+            },
+            Action::UnlockVault(password) => {
+                let ok = crate::passwords::verify_master_password(&password);
+                let mut browser = self.browser.borrow_mut();
+                if ok {
+                    browser.vault_unlocked = true;
+                    browser.master_password_input.clear();
+                    browser.master_password_status = "Хранилище разблокировано".to_owned();
+                } else {
+                    browser.master_password_status = "Неверный мастер-пароль".to_owned();
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::LockVault => {
+                let mut browser = self.browser.borrow_mut();
+                browser.vault_unlocked = false;
+                browser.master_password_input.clear();
+                browser.password_show = false;
+                browser.master_password_status = "Хранилище заблокировано".to_owned();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::CheckPasswordBreach(password) => {
+                if password.trim().is_empty() {
+                    return;
+                }
+                let queue = self.web_queue.clone();
+                let ctx = self.egui_ctx.clone();
+                let hash = crate::passwords::sha1_hex(password.trim());
+                let prefix = hash[..5].to_owned();
+                let suffix = hash[5..].to_owned();
+                self.browser.borrow_mut().password_status = "Проверка пароля в утечках…".to_owned();
+                std::thread::spawn(move || {
+                    let result = crate::net::http_get(
+                        &format!("https://api.pwnedpasswords.com/range/{prefix}"),
+                        None,
+                        512 * 1024,
+                    )
+                    .map(|bytes| {
+                        let text = String::from_utf8_lossy(&bytes);
+                        text.lines()
+                            .filter_map(|line| {
+                                let (part, count) = line.split_once(':')?;
+                                if part.trim().eq_ignore_ascii_case(&suffix) {
+                                    count.trim().parse::<usize>().ok()
+                                } else {
+                                    None
+                                }
+                            })
+                            .max()
+                            .unwrap_or(0)
+                    })
+                    .map_err(|err| err);
+                    crate::webview::push(&queue, WebEvent::BreachChecked(String::new(), result), &ctx);
+                });
+                self.request_repaint();
+            },
+            Action::SetHttpsOnly(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_https_only(enabled);
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetSecureDns(value) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_secure_dns(&value);
+                browser.settings_secure_dns_input = value;
+                browser.settings_status_extra = "Secure DNS применится после перезапуска браузера".to_owned();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetProxy { mode, server, bypass } => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_proxy(&mode, &server, &bypass);
+                browser.settings_proxy_server_input = server;
+                browser.settings_proxy_bypass_input = bypass;
+                browser.settings_status_extra = "Настройки прокси применятся после перезапуска браузера".to_owned();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetWebrtcProtected(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_webrtc_protected(enabled);
+                browser.settings_status_extra = "Защита WebRTC применится после перезапуска браузера".to_owned();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetAutoplayBlocked(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_autoplay_blocked(enabled);
+                browser.settings_status_extra = "Блокировка автозапуска применится после перезапуска браузера".to_owned();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetFingerprintProtection(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_fingerprint_protection(enabled);
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetCookieBannerBlock(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_cookie_banner_block(enabled);
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetSafeBrowsing(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_safe_browsing(enabled);
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetAdblockAllowlist(text) => {
+                let list: Vec<String> = text
+                    .split(|ch: char| ch.is_whitespace() || ch == ',' || ch == ';')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(|item| item.to_owned())
+                    .collect();
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_adblock_allowlist(list.clone());
+                browser.settings_allowlist_input = list.join("\n");
+                drop(browser);
+                crate::adblock::set_allowlist(list);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetFilterSubscriptions(text) => {
+                let list: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.starts_with("http://") || line.starts_with("https://"))
+                    .map(|line| line.to_owned())
+                    .collect();
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.filter_subscriptions = list.clone();
+                browser.settings.save();
+                browser.settings_subscriptions_input = list.join("\n");
+                browser.notice = "Подписки сохранены".to_owned();
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::OpenCertManager => {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = std::process::Command::new("cmd").args(["/C", "start", "", "certmgr.msc"]).spawn();
+                }
+            },
+            Action::SetUiScale(scale) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_ui_scale(scale);
+                let value = browser.settings.ui_scale;
+                drop(browser);
+                self.apply_ui_scale(value);
+            },
+            Action::SetThemePreset(preset) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_theme_preset(&preset);
+                let light = browser.settings.light_theme;
+                let scale = browser.settings.ui_scale;
+                let preset = browser.settings.theme_preset.clone();
+                drop(browser);
+                theme::set_light(light);
+                theme::set_preset(&preset);
+                theme::configure(&self.egui_ctx);
+                self.egui_ctx.set_zoom_factor(scale);
+                self.request_repaint();
+            },
+            Action::SetUiLanguage(language) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_ui_language(&language);
+                browser.notice = if language == "en" { "Interface language is not translated yet; setting saved".to_owned() } else { "Язык интерфейса сохранён".to_owned() };
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetReducedMotion(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                let caret = browser.settings.caret_browsing;
+                browser.settings.set_ui_toggles(enabled, caret);
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetStartupMode(mode) => {
+                self.browser.borrow_mut().settings.set_startup_mode(&mode);
+                self.request_repaint();
+            },
+            Action::SetNewtabUrl(url) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_newtab_url(&url);
+                browser.settings_newtab_input = browser.settings.newtab_url.clone();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetNewtabWallpaper(path) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_newtab_wallpaper(&path);
+                browser.settings_wallpaper_input = browser.settings.newtab_wallpaper.clone();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::PickNewtabWallpaper => {
+                let Some(window) = self.window() else { return; };
+                let filters = vec!["png".to_owned(), "jpg".to_owned(), "jpeg".to_owned(), "webp".to_owned(), "bmp".to_owned()];
+                if let Some(paths) = crate::filedialog::pick_files(window.as_ref(), &filters, false, false) {
+                    if let Some(path) = paths.first() {
+                        let mut browser = self.browser.borrow_mut();
+                        let value = path.to_string_lossy().to_string();
+                        browser.settings.set_newtab_wallpaper(&value);
+                        browser.settings_wallpaper_input = value;
+                    }
+                }
+            },
+            Action::SetShowBookmarksBar(show) => {
+                self.browser.borrow_mut().settings.set_show_bookmarks_bar(show);
+                self.request_repaint();
+            },
+            Action::SetFontFamily(family) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_font_family(&family);
+                browser.settings_font_family_input = browser.settings.font_family.clone();
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetMinFontSize(size) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_min_font_size(size);
+                browser.settings_min_font_input = if browser.settings.min_font_size > 0 { browser.settings.min_font_size.to_string() } else { String::new() };
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetSpellcheckLanguages(langs) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_spellcheck_languages(&langs);
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetCustomDictionary(words) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_custom_dictionary(&words);
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetRemoteDebuggingPort(port) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_remote_debugging_port(port);
+                browser.settings_status_extra = "Порт удалённой отладки применится после перезапуска браузера".to_owned();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetAutoUpdate(enabled) => {
+                self.browser.borrow_mut().settings.set_auto_update(enabled);
+                self.request_repaint();
+            },
+            Action::SetAutoOpenDownloads(value) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_auto_open_downloads(&value);
+                browser.settings_auto_open_input = browser.settings.auto_open_downloads.clone();
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::SetExtensionsEnabled(enabled) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.settings.set_extensions_enabled(enabled);
+                if enabled {
+                    browser.extensions_loaded = false;
+                } else {
+                    browser.extensions_status = "Расширения отключатся после перезапуска браузера".to_owned();
+                }
+                drop(browser);
+                if enabled {
+                    self.load_extensions();
+                }
+                self.request_repaint();
+            },
+            Action::ReloadExtensions => {
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.extensions_loaded = false;
+                    browser.extensions_status = "Загрузка расширений…".to_owned();
+                }
+                self.load_extensions();
+                self.request_repaint();
+            },
+            Action::OpenExtensionsFolder => {
+                let dir = profile_dir().join("extensions");
+                let _ = std::fs::create_dir_all(&dir);
+                crate::filedialog::open_path(&dir.to_string_lossy());
+            },
+            Action::OpenExtensionsPage => self.open_internal("extensions"),
+            Action::OpenUserscriptsPage => self.open_internal("userscripts"),
+            Action::SetUserScriptEnabled { file, enabled } => {
+                crate::userscripts::set_disabled(&file, !enabled);
+                let mut browser = self.browser.borrow_mut();
+                browser.userscript_status = format!("Скрипт {} {}", file, if enabled { "включён" } else { "выключен" });
+                drop(browser);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::OpenUserstylesFolder => {
+                let dir = crate::userscripts::userstyles_dir();
+                crate::filedialog::open_path(&dir.to_string_lossy());
+            },
+            Action::ReloadUserstyles => {
+                self.apply_page_prefs_all();
+                self.browser.borrow_mut().notice = "Пользовательские стили перезагружены".to_owned();
+                self.browser.borrow_mut().notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+                self.request_repaint();
+            },
+            Action::OpenDefaultApps => {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = std::process::Command::new("cmd").args(["/C", "start", "", "ms-settings:defaultapps"]).spawn();
+                }
+            },
+            Action::SetDefaultBrowser => {
+                let message = crate::app::register_as_default_browser();
+                let mut browser = self.browser.borrow_mut();
+                browser.notice = message;
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::BackupProfile => {
+                let Some(window) = self.window() else { return; };
+                let owner = self.parent_hwnd();
+                let _ = window;
+                if let Some(folder) = crate::filedialog::pick_folder(owner, "Куда сохранить резервную копию") {
+                    let dest = folder.join(format!("Waterwolf-backup-{}", crate::timeutil::now_unix()));
+                    let message = match crate::transfer::backup_profile(&dest) {
+                        Ok(count) => format!("Резервная копия сохранена: {} ({count} файлов)", dest.to_string_lossy()),
+                        Err(err) => err,
+                    };
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = message;
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+                }
+            },
+            Action::RestoreProfile => {
+                let owner = self.parent_hwnd();
+                if let Some(folder) = crate::filedialog::pick_folder(owner, "Выберите папку резервной копии") {
+                    let message = match crate::transfer::restore_profile(&folder) {
+                        Ok(count) => {
+                            let mut browser = self.browser.borrow_mut();
+                            browser.store = crate::store::Store::load();
+                            browser.passwords = crate::passwords::PasswordVault::load();
+                            browser.permissions = crate::permissions::PermissionStore::load();
+                            browser.settings = crate::settings::Settings::load();
+                            browser.vault_unlocked = !crate::passwords::has_master_password();
+                            browser.session_dirty = true;
+                            drop(browser);
+                            theme::set_light(crate::settings::Settings::load().light_theme);
+                            format!("Профиль восстановлен из копии ({count} файлов)")
+                        },
+                        Err(err) => err,
+                    };
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = message;
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+                    drop(browser);
+                    self.apply_page_prefs_all();
+                    self.request_repaint();
+                }
+            },
+            Action::ExportSettings => {
+                let Some(window) = self.window() else { return; };
+                if let Some(path) = crate::filedialog::pick_save_path(window.as_ref(), "waterwolf-settings.json") {
+                    let text = crate::transfer::export_settings(&self.browser.borrow().settings);
+                    let message = match std::fs::write(&path, text) {
+                        Ok(()) => format!("Настройки сохранены: {}", path.to_string_lossy()),
+                        Err(err) => format!("Не удалось сохранить настройки: {err}"),
+                    };
+                    let mut browser = self.browser.borrow_mut();
+                    browser.notice = message;
+                    browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                }
+            },
+            Action::ImportSettings => {
+                let Some(window) = self.window() else { return; };
+                if let Some(paths) = crate::filedialog::pick_files(window.as_ref(), &[], false, false) {
+                    if let Some(path) = paths.first() {
+                        let raw = std::fs::read_to_string(path).unwrap_or_default();
+                        let mut browser = self.browser.borrow_mut();
+                        let ok = crate::transfer::import_settings(&mut browser.settings, &raw);
+                        browser.notice = if ok { "Настройки импортированы".to_owned() } else { "Не удалось прочитать файл настроек".to_owned() };
+                        browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                        drop(browser);
+                        self.apply_page_prefs_all();
+                        self.request_repaint();
+                    }
+                }
+            },
+            Action::ResetProfile => {
+                let mut browser = self.browser.borrow_mut();
+                browser.store.clear_history();
+                browser.store.bookmarks.clear();
+                browser.store.bookmarks_mark_dirty();
+                browser.store.clear_downloads();
+                browser.store.save_if_dirty();
+                browser.passwords.entries.clear();
+                browser.passwords.autofill.clear();
+                browser.passwords.save();
+                browser.permissions = crate::permissions::PermissionStore::default();
+                browser.permissions.save();
+                crate::webview::sync_permission_store(&browser.permissions);
+                browser.notice = "Данные профиля очищены".to_owned();
+                browser.notice_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+                drop(browser);
+                self.request_repaint();
             },
             Action::DragWindow
             | Action::MinimizeWindow
@@ -3606,6 +5835,14 @@ fn hex_value(byte: u8) -> Option<u8> {
 }
 
 pub fn normalize_url(input: &str, settings: &crate::settings::Settings) -> Option<Url> {
+    normalize_url_for(input, settings, false)
+}
+
+pub fn normalize_url_for(
+    input: &str,
+    settings: &crate::settings::Settings,
+    private: bool,
+) -> Option<Url> {
     let text = input.trim();
     if text.is_empty() {
         return None;
@@ -3631,5 +5868,28 @@ pub fn normalize_url(input: &str, settings: &crate::settings::Settings) -> Optio
         }
     }
 
-    Some(settings.search(text))
+    let mut parts = text.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or("");
+    if !first.is_empty() && !has_space {
+        if let Some(engine) = settings.engine_for_keyword(first) {
+            let encoded: String =
+                url::form_urlencoded::byte_serialize("".as_bytes()).collect();
+            let target = engine.template.replacen("%s", &encoded, 1);
+            if let Ok(url) = Url::parse(&target) {
+                return Some(url);
+            }
+        }
+    }
+    if !first.is_empty() {
+        if let Some(engine) = settings.engine_for_keyword(first) {
+            let rest = parts.next().unwrap_or("").trim();
+            let encoded: String = url::form_urlencoded::byte_serialize(rest.as_bytes()).collect();
+            let target = engine.template.replacen("%s", &encoded, 1);
+            if let Ok(url) = Url::parse(&target) {
+                return Some(url);
+            }
+        }
+    }
+
+    Some(settings.search_for(text, private))
 }

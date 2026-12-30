@@ -27,6 +27,19 @@ pub struct DownloadConfig {
     pub folder: String,
 }
 
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+pub struct CookieInfo {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+    pub http_only: bool,
+    pub session: bool,
+    pub expires: f64,
+}
+
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
 pub enum WebEvent {
@@ -50,7 +63,29 @@ pub enum WebEvent {
     Notice(String),
     UpdateChecked(std::result::Result<Option<crate::updater::UpdateInfo>, String>),
     FilterUpdated(std::result::Result<usize, String>),
+    AudioState(u64, bool),
+    PermissionRequested {
+        tab_id: u64,
+        request_id: u64,
+        host: String,
+        kind: String,
+    },
+    Cookies(u64, String, Vec<CookieInfo>),
+    PageSource(u64, String),
+    SearchSuggestions(String, Vec<String>),
+    BreachChecked(String, std::result::Result<usize, String>),
+    SafeBrowsingResult {
+        url: String,
+        host: String,
+        bad: bool,
+    },
 }
+
+pub fn sync_permission_store(_store: &crate::permissions::PermissionStore) {}
+
+pub fn set_permission_decision(_host: &str, _kind: &str, _allow: bool) {}
+
+pub fn complete_permission(_request_id: u64, _allow: bool) {}
 
 pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
     if std::env::var_os("WATERWOLF_DEBUG_WEB").is_some() {
@@ -364,6 +399,34 @@ impl Page {
             wk.takeSnapshotWithConfiguration_completionHandler(Some(&config), &handler);
         }
     }
+
+    pub fn set_muted(&self, _muted: bool) {}
+
+    pub fn add_browser_extension(&self, _path: &str, _queue: WebQueue, _ctx: egui::Context) -> bool {
+        false
+    }
+
+    pub fn fetch_source(&self, _queue: WebQueue, _ctx: egui::Context) {}
+
+    pub fn save_page(&self, _path: &str, _mhtml: bool, _queue: WebQueue, _ctx: egui::Context) {}
+
+    pub fn hard_reload(&self) {
+        self.reload();
+    }
+
+    pub fn fetch_cookies(&self, _uri: &str, _queue: WebQueue, _ctx: egui::Context) {}
+
+    pub fn delete_cookie(&self, _name: &str, _uri: &str) -> bool {
+        false
+    }
+
+    pub fn delete_cookies_for_uri(&self, _uri: &str) {}
+
+    pub fn delete_all_cookies(&self) -> bool {
+        false
+    }
+
+    pub fn pause_download(&self, _url: &str, _pause: bool) {}
 
     pub fn eval(&self, script: &str) {
         let _ = self.webview.evaluate_script(script);

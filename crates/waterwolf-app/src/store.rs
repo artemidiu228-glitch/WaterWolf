@@ -22,11 +22,22 @@ pub struct HistoryEntry {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bookmark {
+    #[serde(default)]
+    pub id: String,
     pub url: String,
     #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub added: u64,
+    /// Parent folder id; empty means the root folder.
+    #[serde(default)]
+    pub parent: String,
+    /// A folder entry has no URL and can contain other bookmarks.
+    #[serde(default)]
+    pub folder: bool,
+    /// Optional bookmark keyword for omnibox search.
+    #[serde(default)]
+    pub keyword: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,6 +61,8 @@ pub struct DownloadEntry {
     pub started: u64,
     #[serde(default)]
     pub finished: u64,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,10 +168,31 @@ impl Store {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
-        let bookmarks = std::fs::read_to_string(bookmarks_path())
+        let mut bookmarks: Vec<Bookmark> = std::fs::read_to_string(bookmarks_path())
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let mut used_ids: std::collections::HashSet<String> = bookmarks
+            .iter()
+            .filter(|bookmark| !bookmark.id.is_empty())
+            .map(|bookmark| bookmark.id.clone())
+            .collect();
+        let mut next_id = 1u64;
+        for bookmark in &mut bookmarks {
+            if bookmark.id.is_empty() {
+                let mut id = format!("b{next_id}");
+                while used_ids.contains(&id) {
+                    next_id += 1;
+                    id = format!("b{next_id}");
+                }
+                used_ids.insert(id.clone());
+                bookmark.id = id;
+                next_id += 1;
+            }
+            if bookmark.folder {
+                bookmark.url.clear();
+            }
+        }
         let mut downloads: Vec<DownloadEntry> = std::fs::read_to_string(downloads_path())
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -179,7 +213,7 @@ impl Store {
             quick_links,
             generation: 1,
             history_dirty: false,
-            bookmarks_dirty: false,
+            bookmarks_dirty: true,
             downloads_dirty: false,
             quick_links_dirty: false,
         }
@@ -260,7 +294,139 @@ impl Store {
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
-        self.bookmarks.iter().any(|bookmark| bookmark.url == url)
+        self.bookmarks
+            .iter()
+            .any(|bookmark| !bookmark.folder && bookmark.url == url)
+    }
+
+    fn next_bookmark_id(&self) -> String {
+        let mut index = self.bookmarks.len() as u64 + 1;
+        loop {
+            let id = format!("b{index}");
+            if !self.bookmarks.iter().any(|bookmark| bookmark.id == id) {
+                return id;
+            }
+            index += 1;
+        }
+    }
+
+    pub fn bookmark_by_id(&self, id: &str) -> Option<&Bookmark> {
+        self.bookmarks.iter().find(|bookmark| bookmark.id == id)
+    }
+
+    pub fn bookmarks_in(&self, parent: &str) -> Vec<Bookmark> {
+        let mut list: Vec<Bookmark> = self
+            .bookmarks
+            .iter()
+            .filter(|bookmark| bookmark.parent == parent)
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+        list
+    }
+
+    pub fn add_bookmark(&mut self, url: &str, title: &str, parent: &str) -> String {
+        if let Some(existing) = self
+            .bookmarks
+            .iter()
+            .find(|bookmark| !bookmark.folder && bookmark.url == url)
+        {
+            return existing.id.clone();
+        }
+        let id = self.next_bookmark_id();
+        let parent = if parent.is_empty() || !self.bookmarks.iter().any(|b| b.folder && b.id == parent) {
+            String::new()
+        } else {
+            parent.to_owned()
+        };
+        self.bookmarks.push(Bookmark {
+            id: id.clone(),
+            url: url.to_owned(),
+            title: title.to_owned(),
+            added: now_unix(),
+            parent,
+            folder: false,
+            keyword: String::new(),
+        });
+        self.bookmarks_dirty = true;
+        self.bump();
+        id
+    }
+
+    pub fn add_bookmark_folder(&mut self, name: &str, parent: &str) -> String {
+        let id = self.next_bookmark_id();
+        let parent = if parent.is_empty() || !self.bookmarks.iter().any(|b| b.folder && b.id == parent) {
+            String::new()
+        } else {
+            parent.to_owned()
+        };
+        self.bookmarks.push(Bookmark {
+            id: id.clone(),
+            url: String::new(),
+            title: if name.trim().is_empty() { "Новая папка".to_owned() } else { name.trim().to_owned() },
+            added: now_unix(),
+            parent,
+            folder: true,
+            keyword: String::new(),
+        });
+        self.bookmarks_dirty = true;
+        self.bump();
+        id
+    }
+
+    pub fn update_bookmark(&mut self, id: &str, title: &str, url: &str, keyword: &str, parent: &str) {
+        let parent_valid = parent.is_empty()
+            || (parent != id && self.bookmarks.iter().any(|b| b.folder && b.id == parent));
+        let Some(bookmark) = self.bookmarks.iter_mut().find(|bookmark| bookmark.id == id) else {
+            return;
+        };
+        bookmark.title = title.trim().to_owned();
+        if !bookmark.folder {
+            if !url.trim().is_empty() {
+                bookmark.url = url.trim().to_owned();
+            }
+            bookmark.keyword = keyword.trim().trim_start_matches('@').to_owned();
+        }
+        if parent_valid {
+            bookmark.parent = parent.to_owned();
+        }
+        self.bookmarks_dirty = true;
+        self.bump();
+    }
+
+    pub fn move_bookmark(&mut self, id: &str, parent: &str) {
+        let parent_valid = parent.is_empty()
+            || (parent != id && self.bookmarks.iter().any(|b| b.folder && b.id == parent));
+        if !parent_valid {
+            return;
+        }
+        if let Some(bookmark) = self.bookmarks.iter_mut().find(|bookmark| bookmark.id == id) {
+            if bookmark.parent != parent {
+                bookmark.parent = parent.to_owned();
+                self.bookmarks_dirty = true;
+                self.bump();
+            }
+        }
+    }
+
+    pub fn remove_bookmark_by_id(&mut self, id: &str) {
+        let mut remove = vec![id.to_owned()];
+        let mut index = 0;
+        while index < remove.len() {
+            let parent = remove[index].clone();
+            for bookmark in &self.bookmarks {
+                if bookmark.parent == parent && !remove.contains(&bookmark.id) {
+                    remove.push(bookmark.id.clone());
+                }
+            }
+            index += 1;
+        }
+        let before = self.bookmarks.len();
+        self.bookmarks.retain(|bookmark| !remove.contains(&bookmark.id));
+        if self.bookmarks.len() != before {
+            self.bookmarks_dirty = true;
+            self.bump();
+        }
     }
 
     /// Add or remove a bookmark; returns `true` when the page is now bookmarked.
@@ -268,27 +434,21 @@ impl Store {
         if let Some(index) = self
             .bookmarks
             .iter()
-            .position(|bookmark| bookmark.url == url)
+            .position(|bookmark| !bookmark.folder && bookmark.url == url)
         {
             self.bookmarks.remove(index);
             self.bookmarks_dirty = true;
             self.bump();
             false
         } else {
-            self.bookmarks.push(Bookmark {
-                url: url.to_owned(),
-                title: title.to_owned(),
-                added: now_unix(),
-            });
-            self.bookmarks_dirty = true;
-            self.bump();
+            self.add_bookmark(url, title, "");
             true
         }
     }
 
     pub fn remove_bookmark(&mut self, url: &str) {
         let before = self.bookmarks.len();
-        self.bookmarks.retain(|bookmark| bookmark.url != url);
+        self.bookmarks.retain(|bookmark| bookmark.folder || bookmark.url != url);
         if self.bookmarks.len() != before {
             self.bookmarks_dirty = true;
             self.bump();
@@ -304,6 +464,86 @@ impl Store {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.history_dirty = true;
+        self.bump();
+    }
+
+    /// Remove history entries visited within the last `seconds`.
+    pub fn remove_history_since(&mut self, seconds: u64) -> usize {
+        let cutoff = now_unix().saturating_sub(seconds);
+        let before = self.history.len();
+        self.history.retain(|entry| entry.last_visit < cutoff);
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.history_dirty = true;
+            self.bump();
+        }
+        removed
+    }
+
+    /// Remove all history entries belonging to a host (and its subdomains).
+    pub fn remove_history_host(&mut self, host: &str) -> usize {
+        let host = host.trim().trim_start_matches("www.").to_lowercase();
+        if host.is_empty() {
+            return 0;
+        }
+        let before = self.history.len();
+        self.history.retain(|entry| {
+            let entry_host = url::Url::parse(&entry.url)
+                .ok()
+                .and_then(|url| url.host_str().map(|h| h.trim_start_matches("www.").to_lowercase()))
+                .unwrap_or_default();
+            !(entry_host == host || entry_host.ends_with(&format!(".{host}")))
+        });
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.history_dirty = true;
+            self.bump();
+        }
+        removed
+    }
+
+    /// Site statistics: `(host, visits, last_visit)` sorted by visits.
+    pub fn history_sites(&self) -> Vec<(String, u32, u64)> {
+        let mut map: std::collections::HashMap<String, (u32, u64)> = std::collections::HashMap::new();
+        for entry in &self.history {
+            let host = url::Url::parse(&entry.url)
+                .ok()
+                .and_then(|url| url.host_str().map(|h| h.trim_start_matches("www.").to_lowercase()))
+                .unwrap_or_default();
+            if host.is_empty() {
+                continue;
+            }
+            let slot = map.entry(host).or_insert((0, 0));
+            slot.0 = slot.0.saturating_add(entry.visits.max(1));
+            slot.1 = slot.1.max(entry.last_visit);
+        }
+        let mut list: Vec<(String, u32, u64)> = map.into_iter().map(|(host, (visits, last))| (host, visits, last)).collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
+        list
+    }
+
+    pub fn clear_downloads(&mut self) {
+        if !self.downloads.is_empty() {
+            self.downloads.clear();
+            self.downloads_dirty = true;
+        }
+    }
+
+    pub fn clear_finished_downloads(&mut self) {
+        let before = self.downloads.len();
+        self.downloads.retain(|entry| entry.state == "active" || entry.state == "paused");
+        if self.downloads.len() != before {
+            self.downloads_dirty = true;
+        }
+    }
+
+    pub fn history_mark_dirty(&mut self) {
+        self.history_dirty = true;
+        self.bump();
+    }
+
+    pub fn bookmarks_mark_dirty(&mut self) {
+        self.bookmarks_dirty = true;
         self.bump();
     }
 
@@ -345,6 +585,7 @@ impl Store {
             error: String::new(),
             started,
             finished: 0,
+            paused: false,
         });
         self.downloads_dirty = true;
         id
@@ -377,7 +618,12 @@ impl Store {
             if out.len() >= limit {
                 break;
             }
-            if matches(&bookmark.title, &bookmark.url) {
+            if bookmark.folder || bookmark.url.is_empty() {
+                continue;
+            }
+            if matches(&bookmark.title, &bookmark.url)
+                || (!bookmark.keyword.is_empty() && query == bookmark.keyword.to_lowercase())
+            {
                 out.push(Suggestion {
                     kind: SuggestionKind::Bookmark,
                     title: if bookmark.title.is_empty() {
@@ -458,5 +704,40 @@ mod tests {
         assert_eq!(store.history.len(), 1);
         assert_eq!(store.history[0].url, "https://fresh.example/");
         assert_eq!(store.prune_history(0), 0);
+    }
+
+    #[test]
+    fn bookmark_folders_keep_children_and_remove_recursively() {
+        let mut store = Store::default();
+        let folder = store.add_bookmark_folder("Работа", "");
+        let nested = store.add_bookmark_folder("Проекты", &folder);
+        let bookmark = store.add_bookmark("https://example.com/", "Example", &nested);
+        let other = store.add_bookmark("https://other.example/", "Other", "");
+        assert_eq!(store.bookmarks_in("").len(), 2);
+        assert_eq!(store.bookmarks_in(&folder).len(), 1);
+        assert_eq!(store.bookmarks_in(&nested).len(), 1);
+        assert_eq!(store.bookmark_by_id(&bookmark).map(|b| b.title.as_str()), Some("Example"));
+        store.update_bookmark(&bookmark, "Renamed", "https://example.com/", "@ex", &folder);
+        assert_eq!(store.bookmark_by_id(&bookmark).map(|b| b.keyword.as_str()), Some("ex"));
+        assert_eq!(store.bookmark_by_id(&bookmark).map(|b| b.parent.as_str()), Some(folder.as_str()));
+        store.move_bookmark(&other, &nested);
+        assert_eq!(store.bookmark_by_id(&other).map(|b| b.parent.as_str()), Some(nested.as_str()));
+        store.remove_bookmark_by_id(&folder);
+        assert_eq!(store.bookmarks.len(), 0);
+    }
+
+    #[test]
+    fn history_removal_helpers_filter_by_time_and_host() {
+        let now = now_unix();
+        let mut store = Store::default();
+        store.history = vec![
+            HistoryEntry { url: "https://a.example/".into(), title: "A".into(), last_visit: now, visits: 1 },
+            HistoryEntry { url: "https://a.example/old".into(), title: "Old".into(), last_visit: now.saturating_sub(90_000), visits: 1 },
+            HistoryEntry { url: "https://b.example/".into(), title: "B".into(), last_visit: now, visits: 1 },
+        ];
+        assert_eq!(store.remove_history_host("a.example"), 2);
+        assert_eq!(store.history.len(), 1);
+        assert_eq!(store.history_sites().len(), 1);
+        assert_eq!(store.remove_history_since(3600), 1);
     }
 }

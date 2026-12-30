@@ -23,7 +23,7 @@ pub fn trace_timing(label: &str) {
     );
 }
 
-pub fn profile_dir() -> PathBuf {
+pub fn base_profile_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -36,6 +36,174 @@ pub fn profile_dir() -> PathBuf {
     let dir = base.join("Waterwolf");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+static PROFILE_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static PROFILE_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static GUEST_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static APP_MODE_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static WINDOW_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static LAUNCHED_WINDOWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn profile_dir() -> PathBuf {
+    if let Some(dir) = PROFILE_OVERRIDE.get() {
+        let _ = std::fs::create_dir_all(dir);
+        return dir.clone();
+    }
+    base_profile_dir()
+}
+
+pub fn active_profile_name() -> String {
+    PROFILE_NAME.get().cloned().unwrap_or_else(|| "default".to_owned())
+}
+
+pub fn is_guest() -> bool {
+    GUEST_MODE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn app_mode_url() -> Option<String> {
+    APP_MODE_URL.get().cloned()
+}
+
+pub fn is_app_mode() -> bool {
+    APP_MODE_URL.get().is_some()
+}
+
+pub fn window_id() -> String {
+    WINDOW_ID.get().cloned().unwrap_or_else(|| "main".to_owned())
+}
+
+pub fn set_profile(name: &str, guest: bool) {
+    if guest {
+        GUEST_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "Waterwolf-Guest-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = PROFILE_OVERRIDE.set(dir);
+        let _ = PROFILE_NAME.set("guest".to_owned());
+        return;
+    }
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("основной") {
+        let _ = PROFILE_NAME.set("default".to_owned());
+        return;
+    }
+    let dir = crate::profiles::dir_for(name);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = PROFILE_OVERRIDE.set(dir);
+    let _ = PROFILE_NAME.set(crate::profiles::sanitize(name));
+}
+
+pub fn set_app_mode(url: &str) {
+    let _ = APP_MODE_URL.set(url.to_owned());
+}
+
+pub fn set_window_id(id: &str) {
+    let _ = WINDOW_ID.set(id.to_owned());
+}
+
+/// Spawn another Waterwolf process with the given arguments.
+/// Register Waterwolf capabilities in HKCU and open Windows default-apps settings.
+pub fn register_as_default_browser() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        let Ok(exe) = std::env::current_exe() else {
+            return "Не удалось определить путь к waterwolf.exe".to_owned();
+        };
+        let exe = exe.to_string_lossy().to_string();
+        let reg = |args: &[&str]| {
+            let _ = std::process::Command::new("reg")
+                .args(["add"])
+                .args(args)
+                .args(["/f"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        };
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities", "/v", "ApplicationName", "/d", "Waterwolf"]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities", "/v", "ApplicationDescription", "/d", "Waterwolf — личный браузер"]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities", "/v", "ApplicationIcon", "/d", &format!("\"{exe}\",0")]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\URLAssociations", "/v", "http", "/d", "WaterwolfHTML"]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\URLAssociations", "/v", "https", "/d", "WaterwolfHTML"]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\FileAssociations", "/v", ".html", "/d", "WaterwolfHTML"]);
+        reg(&["HKCU\\Software\\Waterwolf\\Capabilities\\FileAssociations", "/v", ".htm", "/d", "WaterwolfHTML"]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfHTML", "/ve", "/d", "Waterwolf HTML Document"]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfHTML\\DefaultIcon", "/ve", "/d", &format!("\"{exe}\",0")]);
+        reg(&["HKCU\\Software\\Classes\\WaterwolfHTML\\shell\\open\\command", "/ve", "/d", &format!("\"{exe}\" \"%1\"")]);
+        reg(&["HKCU\\Software\\RegisteredApplications", "/v", "Waterwolf", "/d", "Software\\Waterwolf\\Capabilities"]);
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", "ms-settings:defaultapps"])
+            .spawn();
+        "Waterwolf зарегистрирован в системе; выберите его браузером по умолчанию в открывшемся окне настроек Windows".to_owned()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "Регистрация браузера по умолчанию доступна только в Windows".to_owned()
+    }
+}
+
+pub fn launch_process(args: &[String]) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    std::process::Command::new(exe).args(args).spawn().is_ok()
+}
+
+/// Open a new browser window (optionally with URLs, private mode, a profile or
+/// standalone app mode). Returns true when the process started.
+pub fn launch_new_window(
+    urls: &[String],
+    private: bool,
+    profile: Option<&str>,
+    app_url: Option<&str>,
+    restore_window: bool,
+) -> bool {
+    let count = LAUNCHED_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("w-{}-{count}", crate::timeutil::now_unix());
+    let mut args: Vec<String> = vec!["--new-window".to_owned(), "--window-id".to_owned(), id];
+    if let Some(profile) = profile {
+        if !profile.is_empty() && !profile.eq_ignore_ascii_case("default") && !profile.eq_ignore_ascii_case("guest") {
+            args.push("--profile".to_owned());
+            args.push(profile.to_owned());
+        }
+    }
+    if private {
+        args.push("--private".to_owned());
+    }
+    if restore_window {
+        args.push("--restore-window".to_owned());
+    }
+    if let Some(app) = app_url {
+        args.push(format!("--app={app}"));
+    } else {
+        for url in urls {
+            args.push(url.clone());
+        }
+    }
+    launch_process(&args)
+}
+
+pub fn launch_profile(name: &str) -> bool {
+    let mut args: Vec<String> = vec!["--new-window".to_owned(), "--window-id".to_owned(), format!("w-{}-{}", crate::timeutil::now_unix(), LAUNCHED_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))];
+    if !name.eq_ignore_ascii_case("default") {
+        args.push("--profile".to_owned());
+        args.push(name.to_owned());
+    }
+    launch_process(&args)
+}
+
+pub fn launch_guest_window() -> bool {
+    let count = LAUNCHED_WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let args = vec![
+        "--new-window".to_owned(),
+        "--window-id".to_owned(),
+        format!("guest-{}-{count}", crate::timeutil::now_unix()),
+        "--guest".to_owned(),
+        "--private".to_owned(),
+    ];
+    launch_process(&args)
 }
 
 /// Idle time after which unused pages are paged out while the window is in the
@@ -53,6 +221,7 @@ pub fn perform_action(core: &Rc<AppCore>, action: Action) {
     }
     match action {
         Action::Quit | Action::CloseWindow => {
+            core.save_last_closed_window();
             core.save_session();
             core.browser.borrow_mut().quit_requested = true;
             core.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -94,17 +263,76 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut monitor = None;
     let mut maximized = false;
     let mut private_start = false;
+    let mut profile_name: Option<String> = None;
+    let mut guest = false;
+    let mut app_url: Option<String> = None;
+    let mut restore_window = false;
+    let mut window_id: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            profile_name = Some(value.to_owned());
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--app=") {
+            app_url = Some(value.to_owned());
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--window-id=") {
+            window_id = Some(value.to_owned());
+            continue;
+        }
         match arg.as_str() {
             "--monitor" => {
                 monitor = args.next().and_then(|value| value.parse::<usize>().ok());
             },
             "--maximized" => maximized = true,
             "--private" => private_start = true,
+            "--profile" => {
+                profile_name = args.next();
+            },
+            "--app" => {
+                app_url = args.next();
+            },
+            "--window-id" => {
+                window_id = args.next();
+            },
+            "--guest" => guest = true,
+            "--new-window" => {},
+            "--restore-window" => restore_window = true,
             _ if arg.starts_with('-') => {},
             _ if !arg.is_empty() => initial_urls.push(arg),
             _ => {},
+        }
+    }
+    if guest {
+        set_profile("guest", true);
+        private_start = true;
+    } else if let Some(name) = profile_name.as_deref() {
+        set_profile(name, false);
+    }
+    if let Some(id) = window_id {
+        set_window_id(&id);
+    }
+    if let Some(app) = app_url.clone() {
+        set_app_mode(&app);
+        if !initial_urls.iter().any(|url| url == &app) {
+            initial_urls.push(app);
+        }
+    }
+    if restore_window {
+        if let Ok(raw) = std::fs::read_to_string(profile_dir().join("last_closed_window.json")) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(tabs) = value.get("tabs").and_then(|tabs| tabs.as_array()) {
+                    for tab in tabs {
+                        if let Some(url) = tab.get("url").and_then(|url| url.as_str()) {
+                            if !url.is_empty() {
+                                initial_urls.push(url.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -137,8 +365,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         "Waterwolf",
         options,
         Box::new(move |cc| {
-            theme::set_light(crate::settings::Settings::load().light_theme);
+            let loaded_settings = crate::settings::Settings::load();
+            theme::set_light(loaded_settings.light_theme);
+            theme::set_preset(&loaded_settings.theme_preset);
             theme::configure(&cc.egui_ctx);
+            cc.egui_ctx.set_zoom_factor(loaded_settings.ui_scale);
             let core = AppCore::new(cc.egui_ctx.clone());
             Ok(Box::new(App::new(core, initial_urls, monitor, maximized, private_start)))
         }),
@@ -224,10 +455,17 @@ impl App {
             self.core.new_tab();
         }
         let urls = std::mem::take(&mut self.initial_urls);
-        let restore_session = self.core.browser.borrow().settings.restore_session;
+        let (restore_session, startup_mode, homepage) = {
+            let browser = self.core.browser.borrow();
+            let mode = browser.settings.startup_mode.clone();
+            let restore = mode == "restore" || (mode.is_empty() && browser.settings.restore_session);
+            (restore, mode, browser.settings.homepage.clone())
+        };
         if urls.is_empty() {
             if restore_session && !self.private_start {
                 self.core.restore_session();
+            } else if startup_mode == "home" && !homepage.trim().is_empty() && !self.private_start {
+                self.core.navigate_active(homepage.trim());
             }
         } else {
             for (index, url) in urls.iter().enumerate() {
@@ -475,18 +713,28 @@ fn global_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<Action>
         match key {
             Key::T if shift => return Some(Action::RestoreClosedTab),
             Key::T => return Some(Action::NewTab),
+            Key::N if shift => return Some(Action::NewPrivateWindow),
+            Key::N => return Some(Action::NewWindow),
             Key::P if shift => return Some(Action::NewPrivateTab),
             Key::P => return Some(Action::PrintPage),
             Key::S if shift => return Some(Action::ScreenshotPage),
             Key::I if shift => return Some(Action::OpenDevTools),
+            Key::W if shift => return Some(Action::CloseWindow),
             Key::W => return Some(Action::CloseActiveTab),
             Key::F => return Some(Action::FindOpen),
             Key::D => return Some(Action::ToggleBookmark),
             Key::H => return Some(Action::OpenHistory),
             Key::J => return Some(Action::OpenDownloads),
             Key::O if shift => return Some(Action::OpenBookmarks),
+            Key::O => return Some(Action::OpenFileDialog),
+            Key::U => return Some(Action::ViewSource),
             Key::L => return Some(Action::FocusAddressBar),
+            Key::R if shift => return Some(Action::HardReload),
             Key::R => return Some(Action::Reload),
+            Key::B if shift => return Some(Action::ToggleBookmarksBar),
+            Key::K if shift => return Some(Action::OpenTabSearch),
+            Key::A if shift => return Some(Action::OpenTabSearch),
+            Key::Delete if shift => return Some(Action::OpenClearData),
             Key::Q => return Some(Action::Quit),
             Key::Plus | Key::Equals => return Some(Action::ZoomIn),
             Key::Minus => return Some(Action::ZoomOut),
@@ -513,10 +761,12 @@ fn global_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<Action>
 
     match key {
         Key::F5 => Some(Action::Reload),
+        Key::F7 => Some(Action::ToggleCaretBrowsing),
         Key::F11 => Some(Action::ToggleFullscreen),
         Key::F12 => Some(Action::OpenDevTools),
         Key::ArrowLeft if alt => Some(Action::Back),
         Key::ArrowRight if alt => Some(Action::Forward),
+        Key::Home if alt => Some(Action::Home),
         Key::D if alt => Some(Action::FocusAddressBar),
         _ => None,
     }
@@ -655,6 +905,7 @@ impl eframe::App for App {
             .is_some_and(|ms| self.started.elapsed() >= Duration::from_millis(ms));
         if (core.browser.borrow().quit_requested || autoclose) && !self.close_sent {
             self.close_sent = true;
+            core.save_last_closed_window();
             core.save_session();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -700,6 +951,10 @@ impl eframe::App for App {
         self.core.save_session();
         #[cfg(target_os = "windows")]
         let _ = std::fs::remove_dir_all(crate::app::profile_dir().join("WebView2-Private"));
+        if crate::app::is_guest() {
+            let dir = crate::app::profile_dir();
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

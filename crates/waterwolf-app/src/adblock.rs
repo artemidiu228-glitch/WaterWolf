@@ -75,6 +75,11 @@ const GENERIC_COSMETIC: &[&str] = &[
 struct CustomRules {
     domains: Vec<String>,
     updated_domains: Vec<String>,
+    /// Exception domains (`@@||example.com^`) that are never blocked.
+    exceptions: Vec<String>,
+    updated_exceptions: Vec<String>,
+    /// Per-site allowlist from settings.
+    allowlist: Vec<String>,
     /// `(host scope, css selector)`; `None` applies to every site.
     cosmetic: Vec<(Option<String>, String)>,
     custom_text: String,
@@ -91,6 +96,23 @@ pub fn custom_rules_path() -> PathBuf {
 
 pub fn updated_domains_path() -> PathBuf {
     crate::app::profile_dir().join("adblock_updated.txt")
+}
+
+pub fn updated_exceptions_path() -> PathBuf {
+    crate::app::profile_dir().join("adblock_exceptions.txt")
+}
+
+pub fn set_allowlist(sites: Vec<String>) {
+    let cleaned: Vec<String> = sites
+        .into_iter()
+        .filter_map(|site| {
+            let site = site.trim().trim_start_matches("www.").to_ascii_lowercase();
+            if valid_domain(&site) { Some(site) } else { None }
+        })
+        .collect();
+    if let Ok(mut rules) = rules_cell().write() {
+        rules.allowlist = cleaned;
+    }
 }
 
 fn domains() -> &'static [&'static str] {
@@ -140,9 +162,10 @@ fn normalize_domain(input: &str) -> Option<String> {
     if valid_domain(&value) { Some(value) } else { None }
 }
 
-fn parse_custom_rules(text: &str) -> (Vec<String>, Vec<(Option<String>, String)>) {
+fn parse_custom_rules(text: &str) -> (Vec<String>, Vec<(Option<String>, String)>, Vec<String>) {
     let mut domains = Vec::new();
     let mut cosmetic = Vec::new();
+    let mut exceptions = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('!') {
@@ -176,7 +199,10 @@ fn parse_custom_rules(text: &str) -> (Vec<String>, Vec<(Option<String>, String)>
         if line.starts_with('#') {
             continue;
         }
-        if line.starts_with("@@") {
+        if let Some(rest) = line.strip_prefix("@@") {
+            if let Some(domain) = normalize_domain(rest) {
+                exceptions.push(domain);
+            }
             continue;
         }
         if line.starts_with("||") || line.contains('.') {
@@ -187,13 +213,15 @@ fn parse_custom_rules(text: &str) -> (Vec<String>, Vec<(Option<String>, String)>
     }
     domains.sort_unstable();
     domains.dedup();
-    (domains, cosmetic)
+    exceptions.sort_unstable();
+    exceptions.dedup();
+    (domains, cosmetic, exceptions)
 }
 
 /// Reload `adblock_custom.txt` and `adblock_updated.txt` from the profile.
 pub fn reload_rules() {
     let custom_text = std::fs::read_to_string(custom_rules_path()).unwrap_or_default();
-    let (domains, cosmetic) = parse_custom_rules(&custom_text);
+    let (domains, cosmetic, exceptions) = parse_custom_rules(&custom_text);
     let updated_text = std::fs::read_to_string(updated_domains_path()).unwrap_or_default();
     let mut updated_domains: Vec<String> = updated_text
         .lines()
@@ -201,9 +229,18 @@ pub fn reload_rules() {
         .collect();
     updated_domains.sort_unstable();
     updated_domains.dedup();
+    let exceptions_text = std::fs::read_to_string(updated_exceptions_path()).unwrap_or_default();
+    let mut updated_exceptions: Vec<String> = exceptions_text
+        .lines()
+        .filter_map(normalize_domain)
+        .collect();
+    updated_exceptions.sort_unstable();
+    updated_exceptions.dedup();
     if let Ok(mut rules) = rules_cell().write() {
         rules.domains = domains;
         rules.updated_domains = updated_domains;
+        rules.exceptions = exceptions;
+        rules.updated_exceptions = updated_exceptions;
         rules.cosmetic = cosmetic;
         rules.custom_text = custom_text;
     }
@@ -250,6 +287,14 @@ pub fn is_blocked_host(host: &str) -> bool {
     if host.is_empty() {
         return false;
     }
+    if let Ok(rules) = rules_cell().read() {
+        let matches_any = |list: &[String]| {
+            list.iter().any(|domain| host_matches(&host, domain))
+        };
+        if matches_any(&rules.allowlist) || matches_any(&rules.exceptions) || matches_any(&rules.updated_exceptions) {
+            return false;
+        }
+    }
     let list = domains();
     let mut candidate = host.as_str();
     loop {
@@ -290,6 +335,11 @@ pub fn is_blocked_url(uri: &str) -> bool {
         return false;
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if let Ok(rules) = rules_cell().read() {
+        if rules.allowlist.iter().any(|domain| host_matches(&host, domain)) {
+            return false;
+        }
+    }
     if is_blocked_host(&host) {
         return true;
     }
@@ -323,20 +373,25 @@ pub fn cosmetic_rules_json() -> String {
     serde_json::to_string(&rules).unwrap_or_else(|_| "[]".to_owned())
 }
 
-/// Parse EasyList/EasyPrivacy-style rules into a sorted domain list.
-pub fn parse_filter_domains(text: &str, out: &mut Vec<String>) {
+/// Parse EasyList/EasyPrivacy-style rules into sorted domain and exception lists.
+pub fn parse_filter_rules(text: &str, out: &mut Vec<String>, exceptions: &mut Vec<String>) {
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty()
             || line.starts_with('!')
             || line.starts_with('[')
             || line.starts_with('#')
-            || line.starts_with("@@")
         {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("||") {
+        if let Some(rest) = line.strip_prefix("@@") {
             if let Some(domain) = normalize_domain(rest) {
+                exceptions.push(domain);
+            }
+            continue;
+        }
+        if line.starts_with("||") {
+            if let Some(domain) = normalize_domain(line) {
                 out.push(domain);
             }
         } else if line.starts_with("|http://") || line.starts_with("|https://") {
@@ -352,21 +407,36 @@ pub fn parse_filter_domains(text: &str, out: &mut Vec<String>) {
     }
 }
 
+/// Backwards-compatible helper that only collects blocked domains.
+pub fn parse_filter_domains(text: &str, out: &mut Vec<String>) {
+    let mut exceptions = Vec::new();
+    parse_filter_rules(text, out, &mut exceptions);
+}
+
 /// Download EasyList + EasyPrivacy and save their domains to
 /// `adblock_updated.txt`. Blocking list is applied immediately.
-pub fn update_filter_lists() -> Result<usize, String> {
-    let urls = [
-        "https://easylist.to/easylist/easylist.txt",
-        "https://easylist.to/easylist/easyprivacy.txt",
+pub fn update_filter_lists(extra: &[String]) -> Result<usize, String> {
+    let mut urls: Vec<String> = vec![
+        "https://easylist.to/easylist/easylist.txt".to_owned(),
+        "https://easylist.to/easylist/easyprivacy.txt".to_owned(),
     ];
+    for url in extra {
+        let url = url.trim();
+        if url.starts_with("http://") || url.starts_with("https://") {
+            urls.push(url.to_owned());
+        }
+    }
     let mut domains = Vec::new();
+    let mut exceptions = Vec::new();
     for url in urls {
-        let bytes = crate::net::http_get(url, None, 16 * 1024 * 1024)?;
+        let bytes = crate::net::http_get(&url, None, 16 * 1024 * 1024)?;
         let text = String::from_utf8_lossy(&bytes);
-        parse_filter_domains(&text, &mut domains);
+        parse_filter_rules(&text, &mut domains, &mut exceptions);
     }
     domains.sort_unstable();
     domains.dedup();
+    exceptions.sort_unstable();
+    exceptions.dedup();
     if domains.is_empty() {
         return Err("в загруженных списках не найдено доменов".to_owned());
     }
@@ -375,6 +445,11 @@ pub fn update_filter_lists() -> Result<usize, String> {
     let tmp = path.with_extension("txt.tmp");
     std::fs::write(&tmp, body).map_err(|err| format!("не удалось записать список: {err}"))?;
     std::fs::rename(&tmp, &path).map_err(|err| format!("не удалось сохранить список: {err}"))?;
+    let exc_body = exceptions.join("\n");
+    let exc_path = updated_exceptions_path();
+    let exc_tmp = exc_path.with_extension("txt.tmp");
+    std::fs::write(&exc_tmp, exc_body).map_err(|err| format!("не удалось записать исключения: {err}"))?;
+    std::fs::rename(&exc_tmp, &exc_path).map_err(|err| format!("не удалось сохранить исключения: {err}"))?;
     reload_rules();
     Ok(domains.len())
 }
@@ -413,8 +488,9 @@ mod tests {
     #[test]
     fn parses_custom_rules_and_cosmetic_scopes() {
         let text = "! comment\n||ads.example.com^\nexample.com##.banner\n##.global-ad\n@@||ok.example.com^\n";
-        let (domains, cosmetic) = parse_custom_rules(text);
+        let (domains, cosmetic, exceptions) = parse_custom_rules(text);
         assert_eq!(domains, vec!["ads.example.com".to_owned()]);
+        assert_eq!(exceptions, vec!["ok.example.com".to_owned()]);
         assert_eq!(cosmetic.len(), 2);
         assert!(cosmetic.iter().any(|(scope, sel)| scope.as_deref() == Some("example.com") && sel == ".banner"));
         assert!(cosmetic.iter().any(|(scope, sel)| scope.is_none() && sel == ".global-ad"));

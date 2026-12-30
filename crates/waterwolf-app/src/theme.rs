@@ -9,12 +9,32 @@ pub const CHROME_H: f32 = TABBAR_H + TOOLBAR_H;
 pub const VERTICAL_TABS_W: f32 = 200.0;
 pub const VERTICAL_HEADER_H: f32 = 48.0;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
+static PRESET: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_light(light: bool) {
     LIGHT.store(light, Ordering::Relaxed);
+}
+
+pub fn set_preset(preset: &str) {
+    let code = match preset {
+        "light" => 1,
+        "high_contrast" => 2,
+        "sepia" => 3,
+        _ => 0,
+    };
+    PRESET.store(code, Ordering::Relaxed);
+    if code == 1 || code == 3 {
+        LIGHT.store(true, Ordering::Relaxed);
+    } else if code == 0 || code == 2 {
+        LIGHT.store(false, Ordering::Relaxed);
+    }
+}
+
+pub fn preset() -> u8 {
+    PRESET.load(Ordering::Relaxed)
 }
 
 pub fn is_light() -> bool {
@@ -22,28 +42,52 @@ pub fn is_light() -> bool {
 }
 
 fn pick(dark: Color32, light: Color32) -> Color32 {
-    if is_light() { light } else { dark }
+    match preset() {
+        2 => {
+            // High contrast: near-black surfaces with bright text.
+            if dark.r() < 100 { Color32::from_rgb(0x00, 0x00, 0x00) } else { Color32::WHITE }
+        },
+        3 => {
+            // Sepia: warm paper tones.
+            if is_light() {
+                let _ = dark;
+                light
+            } else {
+                dark
+            }
+        },
+        _ => if is_light() { light } else { dark },
+    }
 }
 
-pub fn bg_chrome() -> Color32 { pick(Color32::from_rgb(0x12, 0x15, 0x1d), Color32::from_rgb(0xe8, 0xec, 0xf3)) }
-pub fn bg_toolbar() -> Color32 { pick(Color32::from_rgb(0x1d, 0x22, 0x2e), Color32::from_rgb(0xf5, 0xf7, 0xfb)) }
-pub fn bg_omnibox() -> Color32 { pick(Color32::from_rgb(0x12, 0x16, 0x20), Color32::from_rgb(0xff, 0xff, 0xff)) }
-pub fn bg_omnibox_focus() -> Color32 { pick(Color32::from_rgb(0x0d, 0x11, 0x18), Color32::from_rgb(0xff, 0xff, 0xff)) }
-pub fn border_subtle() -> Color32 { pick(Color32::from_rgb(0x2b, 0x33, 0x45), Color32::from_rgb(0xc8, 0xd1, 0xdf)) }
-pub fn border_focus() -> Color32 { pick(Color32::from_rgb(0x4d, 0xa8, 0xff), Color32::from_rgb(0x1f, 0x6f, 0xd1)) }
-pub fn accent() -> Color32 { pick(Color32::from_rgb(0x4d, 0xa8, 0xff), Color32::from_rgb(0x1f, 0x6f, 0xd1)) }
-pub fn accent_deep() -> Color32 { pick(Color32::from_rgb(0x1f, 0x6f, 0xd1), Color32::from_rgb(0x15, 0x5b, 0xb0)) }
-pub fn text() -> Color32 { pick(Color32::from_rgb(0xe8, 0xed, 0xf5), Color32::from_rgb(0x18, 0x20, 0x2e)) }
-pub fn text_muted() -> Color32 { pick(Color32::from_rgb(0x93, 0x9f, 0xb5), Color32::from_rgb(0x52, 0x60, 0x78)) }
-pub fn text_faint() -> Color32 { pick(Color32::from_rgb(0x62, 0x6e, 0x84), Color32::from_rgb(0x7b, 0x87, 0x9b)) }
-pub fn danger() -> Color32 { pick(Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0xc9, 0x34, 0x3b)) }
-pub fn start_top() -> Color32 { pick(Color32::from_rgb(0x0e, 0x12, 0x1a), Color32::from_rgb(0xf2, 0xf5, 0xfa)) }
-pub fn start_bottom() -> Color32 { pick(Color32::from_rgb(0x17, 0x1e, 0x2c), Color32::from_rgb(0xdc, 0xe5, 0xf1)) }
-pub fn page_bg() -> Color32 { pick(Color32::from_rgb(0x16, 0x1a, 0x24), Color32::from_rgb(0xf2, 0xf5, 0xfa)) }
-pub fn sidebar_bg() -> Color32 { pick(Color32::from_rgb(0x13, 0x17, 0x20), Color32::from_rgb(0xe9, 0xed, 0xf4)) }
-pub fn footer_bg() -> Color32 { pick(Color32::from_rgb(0x12, 0x16, 0x1f), Color32::from_rgb(0xe4, 0xe9, 0xf1)) }
+fn pick_custom(dark: Color32, light: Color32, hc: Color32, sepia: Color32) -> Color32 {
+    match preset() {
+        2 => hc,
+        3 => sepia,
+        _ => if is_light() { light } else { dark },
+    }
+}
+
+pub fn bg_chrome() -> Color32 { pick_custom(Color32::from_rgb(0x12, 0x15, 0x1d), Color32::from_rgb(0xe8, 0xec, 0xf3), Color32::BLACK, Color32::from_rgb(0xef, 0xe4, 0xcf)) }
+pub fn bg_toolbar() -> Color32 { pick_custom(Color32::from_rgb(0x1d, 0x22, 0x2e), Color32::from_rgb(0xf5, 0xf7, 0xfb), Color32::from_rgb(0x10, 0x10, 0x10), Color32::from_rgb(0xf7, 0xef, 0xdf)) }
+pub fn bg_omnibox() -> Color32 { pick_custom(Color32::from_rgb(0x12, 0x16, 0x20), Color32::from_rgb(0xff, 0xff, 0xff), Color32::from_rgb(0x08, 0x08, 0x08), Color32::from_rgb(0xff, 0xfb, 0xf2)) }
+pub fn bg_omnibox_focus() -> Color32 { pick_custom(Color32::from_rgb(0x0d, 0x11, 0x18), Color32::from_rgb(0xff, 0xff, 0xff), Color32::from_rgb(0x00, 0x00, 0x00), Color32::from_rgb(0xff, 0xff, 0xff)) }
+pub fn border_subtle() -> Color32 { pick_custom(Color32::from_rgb(0x2b, 0x33, 0x45), Color32::from_rgb(0xc8, 0xd1, 0xdf), Color32::WHITE, Color32::from_rgb(0xcd, 0xbd, 0x9f)) }
+pub fn border_focus() -> Color32 { pick_custom(Color32::from_rgb(0x4d, 0xa8, 0xff), Color32::from_rgb(0x1f, 0x6f, 0xd1), Color32::from_rgb(0xff, 0xe6, 0x00), Color32::from_rgb(0x8b, 0x5e, 0x2b)) }
+pub fn accent() -> Color32 { pick_custom(Color32::from_rgb(0x4d, 0xa8, 0xff), Color32::from_rgb(0x1f, 0x6f, 0xd1), Color32::from_rgb(0xff, 0xe6, 0x00), Color32::from_rgb(0x8b, 0x5e, 0x2b)) }
+pub fn accent_deep() -> Color32 { pick_custom(Color32::from_rgb(0x1f, 0x6f, 0xd1), Color32::from_rgb(0x15, 0x5b, 0xb0), Color32::from_rgb(0xff, 0xe6, 0x00), Color32::from_rgb(0x7a, 0x50, 0x20)) }
+pub fn text() -> Color32 { pick_custom(Color32::from_rgb(0xe8, 0xed, 0xf5), Color32::from_rgb(0x18, 0x20, 0x2e), Color32::WHITE, Color32::from_rgb(0x3b, 0x2d, 0x1b)) }
+pub fn text_muted() -> Color32 { pick_custom(Color32::from_rgb(0x93, 0x9f, 0xb5), Color32::from_rgb(0x52, 0x60, 0x78), Color32::from_rgb(0xe0, 0xe0, 0xe0), Color32::from_rgb(0x6f, 0x5a, 0x3d)) }
+pub fn text_faint() -> Color32 { pick_custom(Color32::from_rgb(0x62, 0x6e, 0x84), Color32::from_rgb(0x7b, 0x87, 0x9b), Color32::from_rgb(0xb0, 0xb0, 0xb0), Color32::from_rgb(0x8c, 0x77, 0x58)) }
+pub fn danger() -> Color32 { pick_custom(Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0xc9, 0x34, 0x3b), Color32::from_rgb(0xff, 0x55, 0x55), Color32::from_rgb(0xb0, 0x2a, 0x2a)) }
+pub fn start_top() -> Color32 { pick_custom(Color32::from_rgb(0x0e, 0x12, 0x1a), Color32::from_rgb(0xf2, 0xf5, 0xfa), Color32::BLACK, Color32::from_rgb(0xf4, 0xeb, 0xd8)) }
+pub fn start_bottom() -> Color32 { pick_custom(Color32::from_rgb(0x17, 0x1e, 0x2c), Color32::from_rgb(0xdc, 0xe5, 0xf1), Color32::from_rgb(0x10, 0x10, 0x10), Color32::from_rgb(0xe7, 0xda, 0xbf)) }
+pub fn page_bg() -> Color32 { pick_custom(Color32::from_rgb(0x16, 0x1a, 0x24), Color32::from_rgb(0xf2, 0xf5, 0xfa), Color32::from_rgb(0x08, 0x08, 0x08), Color32::from_rgb(0xf4, 0xeb, 0xd8)) }
+pub fn sidebar_bg() -> Color32 { pick_custom(Color32::from_rgb(0x13, 0x17, 0x20), Color32::from_rgb(0xe9, 0xed, 0xf4), Color32::from_rgb(0x08, 0x08, 0x08), Color32::from_rgb(0xeb, 0xdf, 0xc7)) }
+pub fn footer_bg() -> Color32 { pick_custom(Color32::from_rgb(0x12, 0x16, 0x1f), Color32::from_rgb(0xe4, 0xe9, 0xf1), Color32::from_rgb(0x08, 0x08, 0x08), Color32::from_rgb(0xe7, 0xda, 0xbf)) }
+#[allow(dead_code)]
 pub fn card_bg() -> Color32 { pick(Color32::from_rgb(0x16, 0x1b, 0x26), Color32::from_rgb(0xff, 0xff, 0xff)) }
-pub fn panel_bg() -> Color32 { pick(Color32::from_rgb(0x1a, 0x1f, 0x2b), Color32::from_rgb(0xff, 0xff, 0xff)) }
+pub fn panel_bg() -> Color32 { pick_custom(Color32::from_rgb(0x1a, 0x1f, 0x2b), Color32::from_rgb(0xff, 0xff, 0xff), Color32::from_rgb(0x10, 0x10, 0x10), Color32::from_rgb(0xfa, 0xf3, 0xe6)) }
 
 /// Translucent overlay used for hover/selection: white on dark, black on light.
 pub fn overlay(alpha: u8) -> Color32 {
@@ -138,7 +182,13 @@ pub fn configure(ctx: &Context) {
 
     ctx.set_fonts(fonts);
 
-    let mut visuals = if is_light() { Visuals::light() } else { Visuals::dark() };
+    let mut visuals = if preset() == 2 {
+        Visuals::dark()
+    } else if is_light() {
+        Visuals::light()
+    } else {
+        Visuals::dark()
+    };
     visuals.panel_fill = bg_chrome();
     visuals.window_fill = panel_bg();
     visuals.extreme_bg_color = bg_omnibox();

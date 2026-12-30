@@ -577,14 +577,16 @@ pub fn document_start_script(settings: &crate::settings::Settings) -> String {
     script
 }
 
-/// Settings-dependent script registered through CDP
-/// `Page.addScriptToEvaluateOnNewDocument`, so changing theme-level page
-/// preferences, cosmetic rules, userscripts or the password manager applies to
-/// future navigations without recreating the WebView.
+/// Settings-dependent script registered through WebView2 document-start
+/// injection, so changing theme-level page preferences, cosmetic rules,
+/// userscripts or the password manager applies to future navigations without
+/// recreating the WebView.
 pub fn dynamic_script(settings: &crate::settings::Settings) -> String {
     let mut script = String::new();
     script.push_str("window.__wwSpellcheck = ");
     script.push_str(if settings.spellcheck_enabled { "true" } else { "false" });
+    script.push_str(";\nwindow.__wwSpellcheckLangs = ");
+    script.push_str(&serde_json::to_string(&settings.spellcheck_languages).unwrap_or_else(|_| "\"\"".to_owned()));
     script.push_str(";\n");
     push_wrapped(&mut script, SPELLCHECK_SCRIPT);
     if settings.password_manager_enabled {
@@ -595,13 +597,20 @@ pub fn dynamic_script(settings: &crate::settings::Settings) -> String {
         let css_script = COSMETIC_SCRIPT.replace("__WW_COSMETIC_RULES__", &rules);
         push_wrapped(&mut script, &css_script);
     }
-    if !settings.page_font.is_empty() {
-        let css = font_css(&settings.page_font);
+    let css = page_css(settings);
+    if !css.is_empty() {
         let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_owned());
-        let font_script = format!(
-            "(function(){{var css={css_json};function add(){{var root=document.head||document.body;if(!root)return;var old=document.querySelectorAll('style[data-waterwolf-font]');for(var i=0;i<old.length;i++)old[i].remove();var el=document.createElement('style');el.setAttribute('data-waterwolf-font','');el.textContent=css;root.appendChild(el);}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();}})();"
-        );
-        push_wrapped(&mut script, &font_script);
+        push_wrapped(&mut script, &style_script(&css_json));
+    }
+    if settings.cookie_banner_block {
+        push_wrapped(&mut script, COOKIE_BANNER_SCRIPT);
+    }
+    if settings.fingerprint_protection {
+        push_wrapped(&mut script, FINGERPRINT_SCRIPT);
+    }
+    push_wrapped(&mut script, DIRTY_SCRIPT);
+    if settings.caret_browsing {
+        push_wrapped(&mut script, CARET_SCRIPT);
     }
     if settings.user_scripts_enabled {
         let scripts = crate::userscripts::load_scripts();
@@ -610,7 +619,16 @@ pub fn dynamic_script(settings: &crate::settings::Settings) -> String {
             script.push('\n');
         }
     }
+    if let Some(styles) = crate::userscripts::userstyles_script() {
+        push_wrapped(&mut script, &styles);
+    }
     script
+}
+
+fn style_script(css_json: &str) -> String {
+    format!(
+        "(function(){{var css={css_json};function add(){{var root=document.head||document.body||document.documentElement;if(!root)return;var old=document.querySelectorAll('style[data-waterwolf-font]');for(var i=0;i<old.length;i++)old[i].remove();var el=document.createElement('style');el.setAttribute('data-waterwolf-font','');el.textContent=css;root.appendChild(el);}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();}})();"
+    )
 }
 
 /// Runtime part of `dynamic_script` applied to the already loaded document.
@@ -618,6 +636,8 @@ pub fn dynamic_runtime_script(settings: &crate::settings::Settings) -> String {
     let mut script = String::new();
     script.push_str("window.__wwSpellcheck = ");
     script.push_str(if settings.spellcheck_enabled { "true" } else { "false" });
+    script.push_str(";\nwindow.__wwSpellcheckLangs = ");
+    script.push_str(&serde_json::to_string(&settings.spellcheck_languages).unwrap_or_else(|_| "\"\"".to_owned()));
     script.push_str(";\n");
     push_wrapped(&mut script, SPELLCHECK_SCRIPT);
     if settings.adblock_enabled && settings.adblock_cosmetic_enabled {
@@ -627,16 +647,49 @@ pub fn dynamic_runtime_script(settings: &crate::settings::Settings) -> String {
     } else {
         script.push_str("(function(){var old=document.querySelectorAll('style[data-waterwolf-cosmetic]');for(var i=0;i<old.length;i++)old[i].remove();})();\n");
     }
-    if !settings.page_font.is_empty() {
-        let css = font_css(&settings.page_font);
+    let css = page_css(settings);
+    if !css.is_empty() {
         let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_owned());
-        script.push_str(&format!(
-            "(function(){{function add(){{var root=document.head||document.body;if(!root)return;var old=document.querySelectorAll('style[data-waterwolf-font]');for(var i=0;i<old.length;i++)old[i].remove();var el=document.createElement('style');el.setAttribute('data-waterwolf-font','');el.textContent={css_json};root.appendChild(el);}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();}})();\n"
-        ));
+        push_wrapped(&mut script, &style_script(&css_json));
     } else {
         script.push_str("(function(){var old=document.querySelectorAll('style[data-waterwolf-font]');for(var i=0;i<old.length;i++)old[i].remove();})();\n");
     }
+    if settings.cookie_banner_block {
+        push_wrapped(&mut script, COOKIE_BANNER_SCRIPT);
+    }
+    if settings.fingerprint_protection {
+        push_wrapped(&mut script, FINGERPRINT_SCRIPT);
+    }
+    push_wrapped(&mut script, DIRTY_SCRIPT);
+    if settings.caret_browsing {
+        push_wrapped(&mut script, CARET_SCRIPT);
+    } else {
+        script.push_str("if (window.__wwCaretSet) window.__wwCaretSet(false);\n");
+    }
     script
+}
+
+fn page_css(settings: &crate::settings::Settings) -> String {
+    let mut css = String::new();
+    let family = settings.font_family.trim();
+    if !family.is_empty() {
+        let safe: String = family
+            .chars()
+            .filter(|ch| !matches!(ch, ';' | '{' | '}' | '<' | '>'))
+            .collect();
+        css.push_str(&format!(
+            "html, body, body p, body div, body span, body a, body li, body td, body th, body input, body textarea, body button, body select {{ font-family: {safe} !important; }}"
+        ));
+    } else if !settings.page_font.is_empty() {
+        css.push_str(&font_css(&settings.page_font));
+    }
+    if settings.min_font_size > 0 {
+        css.push_str(&format!(
+            "html, body, body p, body div, body span, body a, body li, body td, body th {{ font-size: max({}px, 1em); }}",
+            settings.min_font_size
+        ));
+    }
+    css
 }
 
 fn font_css(font: &str) -> String {
@@ -652,6 +705,7 @@ fn font_css(font: &str) -> String {
 
 const SPELLCHECK_SCRIPT: &str = r#"(function () {
   var enabled = window.__wwSpellcheck !== false;
+  var langs = String(window.__wwSpellcheckLangs || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
   function apply(el) {
     if (!el || !el.tagName) return;
     var tag = el.tagName;
@@ -661,6 +715,9 @@ const SPELLCHECK_SCRIPT: &str = r#"(function () {
       if (type === 'password' || type === 'email' || type === 'number' || type === 'checkbox' || type === 'radio') return;
     }
     try { el.spellcheck = enabled; } catch (e) {}
+    if (enabled && langs.length && !el.getAttribute('data-ww-lang')) {
+      try { el.setAttribute('data-ww-lang', '1'); el.setAttribute('lang', langs[0]); } catch (e) {}
+    }
   }
   function applyAll() {
     var list = document.querySelectorAll('input, textarea, [contenteditable]');
@@ -669,6 +726,171 @@ const SPELLCHECK_SCRIPT: &str = r#"(function () {
   document.addEventListener('focusin', function (e) { apply(e.target); }, true);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', applyAll);
   else applyAll();
+})();"#;
+
+const CARET_SCRIPT: &str = r#"(function () {
+  if (window.__wwCaretSet) { window.__wwCaretSet(true); return; }
+  var enabled = true;
+  var caret = null;
+  var overlay = null;
+  var lastNode = null;
+  var lastOffset = 0;
+  function ensureOverlay() {
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = '__ww_caret_overlay';
+    overlay.style.cssText = 'position:fixed;width:2px;height:18px;background:#4da3ff;pointer-events:none;z-index:2147483647;display:none;box-shadow:0 0 2px rgba(0,0,0,.6);';
+    if (document.documentElement) document.documentElement.appendChild(overlay);
+    return overlay;
+  }
+  function isEditable(el) {
+    if (!el) return false;
+    var tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    return !!el.isContentEditable;
+  }
+  function textNodes() {
+    var out = [];
+    if (!document.body) return out;
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        var parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        var style = window.getComputedStyle(parent);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    while (walker.nextNode()) out.push(walker.currentNode);
+    return out;
+  }
+  function setCaret(node, offset) {
+    if (!node) return;
+    var len = (node.nodeValue || '').length;
+    offset = Math.max(0, Math.min(len, offset));
+    lastNode = node; lastOffset = offset;
+    try {
+      var range = document.createRange();
+      range.setStart(node, offset);
+      range.collapse(true);
+      var sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+      caret = range;
+    } catch (e) { return; }
+    drawOverlay();
+  }
+  function drawOverlay() {
+    if (!enabled) return;
+    var ov = ensureOverlay();
+    if (!caret) { ov.style.display = 'none'; return; }
+    var rect = null;
+    try {
+      var r = caret.cloneRange();
+      var node = caret.startContainer;
+      var len = (node.nodeValue || '').length;
+      if (node.nodeType === 3 && len > 0) {
+        var start = Math.min(caret.startOffset, len - 1);
+        r.setStart(node, start);
+        r.setEnd(node, Math.min(start + 1, len));
+        var rects = r.getClientRects();
+        if (rects.length) rect = rects[0];
+      }
+      if (!rect) rect = caret.getBoundingClientRect();
+    } catch (e) {}
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      var rects2 = [];
+      try { rects2 = caret.getClientRects(); } catch (e) {}
+      if (rects2.length) rect = rects2[0];
+    }
+    if (!rect) { ov.style.display = 'none'; return; }
+    ov.style.display = 'block';
+    ov.style.left = Math.round(rect.left) + 'px';
+    ov.style.top = Math.round(rect.top) + 'px';
+    ov.style.height = Math.max(14, Math.round(rect.height)) + 'px';
+  }
+  function ensureCaret() {
+    if (caret && caret.startContainer && caret.startContainer.isConnected) return;
+    var nodes = textNodes();
+    if (!nodes.length) return;
+    if (lastNode && lastNode.isConnected) { setCaret(lastNode, lastOffset); return; }
+    setCaret(nodes[0], 0);
+  }
+  function moveByChar(delta) {
+    ensureCaret();
+    if (!caret || caret.startContainer.nodeType !== 3) return;
+    var node = caret.startContainer;
+    var offset = caret.startOffset + delta;
+    if (offset < 0 || offset > (node.nodeValue || '').length) {
+      var nodes = textNodes();
+      var idx = nodes.indexOf(node);
+      if (idx >= 0) {
+        if (delta < 0 && idx > 0) { var prev = nodes[idx - 1]; setCaret(prev, (prev.nodeValue || '').length); }
+        else if (delta > 0 && idx + 1 < nodes.length) { setCaret(nodes[idx + 1], 0); }
+      }
+      return;
+    }
+    setCaret(node, offset);
+  }
+  function moveVertical(direction) {
+    ensureCaret();
+    if (!caret) return;
+    var ov = ensureOverlay();
+    var rect = ov.getBoundingClientRect();
+    var x = rect.left + 1;
+    var y = rect.top + (direction > 0 ? rect.height + 3 : -3);
+    var range = document.caretRangeFromPoint ? document.caretRangeFromPoint(x, y) : null;
+    if (range && range.startContainer) {
+      if (range.startContainer.nodeType === 3) setCaret(range.startContainer, range.startOffset);
+    } else if (document.caretPositionFromPoint) {
+      var pos = document.caretPositionFromPoint(x, y);
+      if (pos && pos.offsetNode) setCaret(pos.offsetNode, pos.offset);
+    }
+  }
+  function onKeyDown(e) {
+    if (!enabled || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (isEditable(e.target) || isEditable(document.activeElement)) return;
+    var key = e.key;
+    if (key === 'ArrowRight' || key === 'ArrowLeft') {
+      e.preventDefault();
+      moveByChar(key === 'ArrowRight' ? 1 : -1);
+      var ov = ensureOverlay();
+      if (ov.style.display !== 'none') ov.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+      e.preventDefault();
+      moveVertical(key === 'ArrowDown' ? 1 : -1);
+    } else if (key === 'Home' || key === 'End') {
+      if (!caret || caret.startContainer.nodeType !== 3) return;
+      e.preventDefault();
+      setCaret(caret.startContainer, key === 'Home' ? 0 : (caret.startContainer.nodeValue || '').length);
+    }
+  }
+  function onClick(e) {
+    if (!enabled) return;
+    var range = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+    if (range && range.startContainer && range.startContainer.nodeType === 3) {
+      setTimeout(function () { setCaret(range.startContainer, range.startOffset); }, 0);
+    }
+  }
+  function onScroll() { drawOverlay(); }
+  window.__wwCaretSet = function (value) {
+    enabled = !!value;
+    if (enabled) {
+      window.addEventListener('keydown', onKeyDown, true);
+      document.addEventListener('click', onClick, true);
+      window.addEventListener('scroll', onScroll, true);
+      window.addEventListener('resize', onScroll, true);
+      ensureOverlay();
+    } else {
+      window.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('click', onClick, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onScroll, true);
+      if (overlay) overlay.style.display = 'none';
+      caret = null;
+    }
+  };
+  window.__wwCaretSet(true);
 })();"#;
 
 const LOGIN_CAPTURE_SCRIPT: &str = r#"(function () {
@@ -716,3 +938,170 @@ const COSMETIC_SCRIPT: &str = r#"(function () {
   else document.addEventListener('DOMContentLoaded', add);
 })();"#;
 
+
+
+const DIRTY_SCRIPT: &str = r#"(function () {
+  if (window.top !== window) return;
+  if (window.__wwDirtyInstalled) return;
+  window.__wwDirtyInstalled = true;
+  window.__wwDirty = false;
+  var last = 0;
+  function mark(e) {
+    var el = e.target;
+    if (!el || !el.tagName) return;
+    var tag = el.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
+    var type = (el.getAttribute('type') || '').toLowerCase();
+    if (type === 'hidden' || type === 'submit' || type === 'button') return;
+    window.__wwDirty = true;
+    var now = Date.now();
+    if (now - last < 500) return;
+    last = now;
+    try {
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify({ ww: 'dirty', dirty: true }));
+      }
+    } catch (err) {}
+  }
+  document.addEventListener('input', mark, true);
+  document.addEventListener('change', mark, true);
+  document.addEventListener('submit', function () { window.__wwDirty = false; }, true);
+})();"#;
+
+const COOKIE_BANNER_SCRIPT: &str = r#"(function () {
+  var selectors = [
+    '#cookie-banner', '#cookie-notice', '#cookie-consent', '#cookieConsent', '#cookieConsentBanner',
+    '.cookie-banner', '.cookie-notice', '.cookie-consent', '.cookie-consent-banner', '.cookie-popup',
+    '[id*="cookie-consent" i]', '[class*="cookie-consent" i]', '[id*="cookie-banner" i]', '[class*="cookie-banner" i]',
+    '[id*="cookie-notice" i]', '[class*="cookie-notice" i]', '[data-testid*="cookie" i]',
+    '#onetrust-banner-sdk', '#CybotCookiebotDialog', '#qc-cmp2-container', '.cc-window', '.cc-banner'
+  ];
+  var css = selectors.join(',') + '{display:none !important;}';
+  function add() {
+    try {
+      var root = document.head || document.documentElement;
+      if (!root) return;
+      var old = document.querySelectorAll('style[data-waterwolf-cookie]');
+      for (var i = 0; i < old.length; i++) old[i].remove();
+      var el = document.createElement('style');
+      el.setAttribute('data-waterwolf-cookie', '');
+      el.textContent = css;
+      root.appendChild(el);
+    } catch (e) {}
+  }
+  if (document.documentElement) add();
+  else document.addEventListener('DOMContentLoaded', add);
+})();"#;
+
+const FINGERPRINT_SCRIPT: &str = r#"(function () {
+  try {
+    var seed = 0x9e3779b9;
+    function noise() {
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      return ((seed >>> 0) % 3) - 1;
+    }
+    if (window.HTMLCanvasElement) {
+      var origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = function () {
+        try {
+          var ctx = this.getContext('2d');
+          if (ctx && this.width > 0 && this.height > 0) {
+            var image = ctx.getImageData(0, 0, 1, 1);
+            image.data[0] = Math.max(0, Math.min(255, image.data[0] + noise()));
+            ctx.putImageData(image, 0, 0);
+          }
+        } catch (e) {}
+        return origToDataURL.apply(this, arguments);
+      };
+    }
+    if (navigator.hardwareConcurrency) {
+      try { Object.defineProperty(navigator, 'hardwareConcurrency', { get: function () { return 4; }, configurable: true }); } catch (e) {}
+    }
+    if (navigator.plugins) {
+      try { Object.defineProperty(navigator, 'plugins', { get: function () { return []; }, configurable: true }); } catch (e) {}
+    }
+  } catch (e) {}
+})();"#;
+
+/// Extract the main article into a clean reading view.
+pub fn reader_script() -> &'static str {
+    r#"(function () {
+  if (window.__wwReaderActive) {
+    try { location.reload(); } catch (e) {}
+    return;
+  }
+  function score(el) {
+    var text = (el.innerText || '').trim();
+    if (text.length < 200) return 0;
+    var links = el.querySelectorAll('a').length;
+    var linkText = 0;
+    var anchors = el.querySelectorAll('a');
+    for (var i = 0; i < anchors.length; i++) linkText += (anchors[i].innerText || '').length;
+    return text.length - linkText * 1.5 - links * 20 + el.querySelectorAll('p').length * 30;
+  }
+  var best = null, bestScore = 0;
+  var candidates = document.querySelectorAll('article, main, [role="main"], section, div');
+  for (var i = 0; i < candidates.length; i++) {
+    var s = score(candidates[i]);
+    if (s > bestScore) { bestScore = s; best = candidates[i]; }
+  }
+  if (!best) best = document.body;
+  var title = document.title || '';
+  var content = best.cloneNode(true);
+  var remove = content.querySelectorAll('script,style,noscript,nav,aside,footer,header,form,iframe,button,svg,canvas,video,audio');
+  for (var j = 0; j < remove.length; j++) remove[j].remove();
+  var html = content.innerHTML;
+  window.__wwReaderActive = true;
+  document.documentElement.innerHTML = '<head><meta charset="utf-8"><title></title></head><body><div id="ww-reader"><h1></h1><div id="ww-reader-body"></div></div></body>';
+  document.title = title;
+  var h1 = document.querySelector('#ww-reader h1');
+  if (h1) h1.textContent = title;
+  var body = document.querySelector('#ww-reader-body');
+  if (body) body.innerHTML = html;
+  var style = document.createElement('style');
+  style.textContent = 'body{margin:0;background:#f7f4ec;color:#222;}#ww-reader{max-width:760px;margin:0 auto;padding:32px 24px;font:18px/1.65 Georgia,serif;}#ww-reader h1{font-size:30px;line-height:1.25;margin:0 0 20px;}#ww-reader img{max-width:100%;height:auto;}#ww-reader pre{overflow:auto;}#ww-reader a{color:#1f5fa8;}';
+  document.head.appendChild(style);
+})();"#
+}
+
+/// Request Picture-in-Picture for the first playing video on the page.
+pub fn pip_script() -> &'static str {
+    r#"(function () {
+  var videos = document.querySelectorAll('video');
+  for (var i = 0; i < videos.length; i++) {
+    var video = videos[i];
+    if (document.pictureInPictureElement === video) {
+      document.exitPictureInPicture().catch(function () {});
+      return;
+    }
+  }
+  for (var j = 0; j < videos.length; j++) {
+    var v = videos[j];
+    if (typeof v.requestPictureInPicture === 'function') {
+      v.requestPictureInPicture().catch(function () {});
+      return;
+    }
+  }
+})();"#
+}
+
+/// Print only the current selection by temporarily hiding everything else.
+pub fn print_selection_script() -> &'static str {
+    r#"(function () {
+  var sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) { window.print(); return; }
+  var range = sel.getRangeAt(0);
+  var wrapper = document.createElement('div');
+  wrapper.id = 'ww-print-selection';
+  wrapper.appendChild(range.cloneContents());
+  var style = document.createElement('style');
+  style.id = 'ww-print-style';
+  style.textContent = '@media print { body > * { display: none !important; } #ww-print-selection { display: block !important; } }';
+  document.head.appendChild(style);
+  document.body.appendChild(wrapper);
+  var cleanup = function () { try { wrapper.remove(); style.remove(); } catch (e) {} };
+  window.addEventListener('afterprint', cleanup, { once: true });
+  window.print();
+  setTimeout(cleanup, 1500);
+})();"#
+}

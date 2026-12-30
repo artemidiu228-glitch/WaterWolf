@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use eframe::egui;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -34,6 +34,52 @@ use wry::{WebViewBuilder, WebViewBuilderExtWindows as _, WebViewExtWindows as _}
 
 use crate::engine::Action;
 
+fn browser_arguments(settings: &crate::settings::Settings) -> String {
+    let mut args: Vec<String> = Vec::new();
+    let mut features: Vec<&str> = Vec::new();
+    match settings.proxy_mode.as_str() {
+        "direct" => args.push("--no-proxy-server".to_owned()),
+        "manual" => {
+            let server = settings.proxy_server.trim();
+            if !server.is_empty() {
+                args.push(format!("--proxy-server={server}"));
+                let bypass = settings.proxy_bypass.trim();
+                if !bypass.is_empty() {
+                    args.push(format!("--proxy-bypass-list={bypass}"));
+                }
+            }
+        },
+        _ => {},
+    }
+    let dns = settings.secure_dns.trim();
+    if !dns.is_empty() && !dns.eq_ignore_ascii_case("off") {
+        let lower = dns.to_ascii_lowercase();
+        let template = match lower.as_str() {
+            "cloudflare" => "https://cloudflare-dns.com/dns-query",
+            "google" => "https://dns.google/dns-query",
+            "quad9" => "https://dns.quad9.net/dns-query",
+            other => other,
+        };
+        if template.starts_with("https://") {
+            features.push("DnsOverHttps");
+            args.push(format!("--dns-over-https-templates={template}"));
+        }
+    }
+    if !features.is_empty() {
+        args.push(format!("--enable-features={}", features.join(",")));
+    }
+    if settings.webrtc_protected {
+        args.push("--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_owned());
+    }
+    if settings.autoplay_blocked {
+        args.push("--autoplay-policy=document-user-activation-required".to_owned());
+    }
+    if settings.remote_debugging_port > 0 {
+        args.push(format!("--remote-debugging-port={}", settings.remote_debugging_port));
+    }
+    args.join(" ")
+}
+
 pub type WebQueue = Arc<Mutex<Vec<WebEvent>>>;
 pub type Environment = ICoreWebView2Environment;
 
@@ -43,6 +89,18 @@ const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Appl
 pub struct DownloadConfig {
     pub ask_where: bool,
     pub folder: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct CookieInfo {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    pub secure: bool,
+    pub http_only: bool,
+    pub session: bool,
+    pub expires: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -67,6 +125,22 @@ pub enum WebEvent {
     Notice(String),
     UpdateChecked(std::result::Result<Option<crate::updater::UpdateInfo>, String>),
     FilterUpdated(std::result::Result<usize, String>),
+    AudioState(u64, bool),
+    PermissionRequested {
+        tab_id: u64,
+        request_id: u64,
+        host: String,
+        kind: String,
+    },
+    Cookies(u64, String, Vec<CookieInfo>),
+    PageSource(u64, String),
+    SearchSuggestions(String, Vec<String>),
+    BreachChecked(String, std::result::Result<usize, String>),
+    SafeBrowsingResult {
+        url: String,
+        host: String,
+        bad: bool,
+    },
 }
 
 pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
@@ -79,6 +153,84 @@ pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
         list.push(event);
     }
     ctx.request_repaint();
+}
+
+static PERMISSION_CACHE: OnceLock<RwLock<HashMap<(String, String), bool>>> = OnceLock::new();
+static PENDING_PERMISSIONS: OnceLock<Mutex<HashMap<u64, PendingPermission>>> = OnceLock::new();
+static NEXT_PERMISSION_ID: AtomicU64 = AtomicU64::new(1);
+
+struct PendingPermission {
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+}
+
+// The COM objects are only touched on the UI thread (event callback and the
+// action loop), but the queue requires the type to be Send.
+unsafe impl Send for PendingPermission {}
+
+fn permission_cache() -> &'static RwLock<HashMap<(String, String), bool>> {
+    PERMISSION_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+pub fn sync_permission_store(store: &crate::permissions::PermissionStore) {
+    if let Ok(mut cache) = permission_cache().write() {
+        cache.clear();
+        for entry in &store.entries {
+            cache.insert((entry.host.clone(), entry.kind.clone()), entry.allow);
+        }
+    }
+}
+
+pub fn set_permission_decision(host: &str, kind: &str, allow: bool) {
+    if let Ok(mut cache) = permission_cache().write() {
+        cache.insert(
+            (crate::permissions::normalize_host(host), kind.to_owned()),
+            allow,
+        );
+    }
+}
+
+fn cached_permission(host: &str, kind: &str) -> Option<bool> {
+    let host = crate::permissions::normalize_host(host);
+    permission_cache()
+        .read()
+        .ok()
+        .and_then(|cache| cache.get(&(host, kind.to_owned())).copied())
+}
+
+fn permission_kind_name(kind: COREWEBVIEW2_PERMISSION_KIND) -> &'static str {
+    match kind {
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "geolocation",
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
+        COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY => "autoplay",
+        _ => "other",
+    }
+}
+
+pub fn complete_permission(request_id: u64, allow: bool) -> bool {
+    let Some(pending) = PENDING_PERMISSIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&request_id))
+    else {
+        return false;
+    };
+    unsafe {
+        let _ = pending.args.SetState(if allow {
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW
+        } else {
+            COREWEBVIEW2_PERMISSION_STATE_DENY
+        });
+        if let Ok(args2) = pending.args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+            let _ = args2.SetHandled(true);
+        }
+        let _ = pending.deferral.Complete();
+    }
+    true
 }
 
 fn debug_js() -> bool {
@@ -249,6 +401,8 @@ pub struct Page {
     pub zoom: Cell<f64>,
     downloads: RefCell<HashMap<String, ICoreWebView2DownloadOperation>>,
     adblock_enabled: Arc<AtomicBool>,
+    https_only: Arc<AtomicBool>,
+    muted: Cell<bool>,
     _owner_hwnd: isize,
     script_id: Rc<RefCell<Option<String>>>,
     last_dynamic: RefCell<Option<String>>,
@@ -280,11 +434,12 @@ impl Page {
                 _ => 0,
             }
         };
+        let browser_args = browser_arguments(settings);
         let mut builder = WebViewBuilder::new_with_web_context(web_context)
             .with_url("about:blank")
             .with_visible(false)
             .with_focused(false)
-            .with_autoplay(true)
+            .with_autoplay(!settings.autoplay_blocked)
             .with_user_agent(BROWSER_USER_AGENT)
             .with_background_color((0x12, 0x15, 0x1d, 255))
             .with_browser_accelerator_keys(false)
@@ -297,6 +452,9 @@ impl Page {
                 push(&q_new, WebEvent::NewWindow(tab_id, uri), &ctx_new);
                 wry::NewWindowResponse::Deny
             });
+        if !browser_args.is_empty() {
+            builder = builder.with_additional_browser_args(browser_args);
+        }
         if !settings.javascript_enabled {
             builder = builder.with_javascript_disabled();
         }
@@ -323,6 +481,8 @@ impl Page {
             zoom: Cell::new(1.0),
             downloads: RefCell::new(HashMap::new()),
             adblock_enabled: Arc::new(AtomicBool::new(settings.adblock_enabled)),
+            https_only: Arc::new(AtomicBool::new(settings.https_only)),
+            muted: Cell::new(false),
             _owner_hwnd: owner_hwnd,
             script_id: Rc::new(RefCell::new(None)),
             last_dynamic: RefCell::new(None),
@@ -697,6 +857,7 @@ impl Page {
     fn apply_emulation(&self, settings: &crate::settings::Settings) {
         self.adblock_enabled
             .store(settings.adblock_enabled, Ordering::Relaxed);
+        self.https_only.store(settings.https_only, Ordering::Relaxed);
         self.apply_user_agent_override(&settings.page_language);
         self.cdp(
             "Emulation.setAutoDarkModeOverride",
@@ -787,6 +948,44 @@ impl Page {
         }
     }
 
+    pub fn clear_browsing_data(
+        &self,
+        kinds: COREWEBVIEW2_BROWSING_DATA_KINDS,
+        start_time: f64,
+        end_time: f64,
+        queue: WebQueue,
+        ctx: egui::Context,
+    ) {
+        unsafe {
+            let Ok(core13) = self.core.cast::<ICoreWebView2_13>() else {
+                return;
+            };
+            let Ok(profile) = core13.Profile() else {
+                return;
+            };
+            let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() else {
+                return;
+            };
+            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                if let Err(err) = result {
+                    eprintln!("[clear] browsing data failed: {err:?}");
+                }
+                push(&queue, WebEvent::SiteDataCleared, &ctx);
+                Ok(())
+            }));
+            let result = if start_time > 0.0 && end_time > 0.0 {
+                profile2.ClearBrowsingDataInTimeRange(kinds, start_time, end_time, &handler)
+            } else {
+                profile2.ClearBrowsingData(kinds, &handler)
+            };
+            let _ = result;
+        }
+    }
+
+    pub fn hard_reload(&self) {
+        self.cdp("Page.reload", r#"{"ignoreCache":true}"#, |_, _| {});
+    }
+
     pub fn fetch_favicon(&self, queue: WebQueue, ctx: egui::Context) {
         let Ok(core15) = self.core.cast::<ICoreWebView2_15>() else {
             return;
@@ -816,6 +1015,312 @@ impl Page {
             return true;
         }
         false
+    }
+
+    pub fn pause_download(&self, url: &str, pause: bool) -> bool {
+        let operation = self.downloads.borrow().get(url).cloned();
+        if let Some(operation) = operation {
+            unsafe {
+                if pause {
+                    let _ = operation.Pause();
+                } else {
+                    let _ = operation.Resume();
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.set(muted);
+        if let Ok(core8) = self.core.cast::<ICoreWebView2_8>() {
+            unsafe {
+                let _ = core8.SetIsMuted(muted);
+            }
+        }
+    }
+
+    pub fn is_playing_audio(&self) -> bool {
+        if let Ok(core8) = self.core.cast::<ICoreWebView2_8>() {
+            let mut value = BOOL(0);
+            unsafe {
+                if core8.IsDocumentPlayingAudio(&mut value).is_ok() {
+                    return value.as_bool();
+                }
+            }
+        }
+        false
+    }
+
+    /// Load an unpacked Chromium extension into the current profile.
+    pub fn add_browser_extension(
+        &self,
+        path: &str,
+        queue: WebQueue,
+        ctx: egui::Context,
+    ) -> bool {
+        let Ok(core13) = self.core.cast::<ICoreWebView2_13>() else {
+            return false;
+        };
+        unsafe {
+            let Ok(profile) = core13.Profile() else {
+                return false;
+            };
+            let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+                return false;
+            };
+            let path_text = path.to_owned();
+            let path_h = HSTRING::from(path);
+            let queue = queue.clone();
+            let ctx = ctx.clone();
+            let handler = ProfileAddBrowserExtensionCompletedHandler::create(Box::new(
+                move |result, extension| {
+                    let message = if result.is_ok() {
+                        let name = extension
+                            .as_ref()
+                            .and_then(|ext| {
+                                let mut ptr = PWSTR::null();
+                                if ext.Name(&mut ptr).is_ok() {
+                                    let text = pwstr_string(ptr);
+                                    windows::Win32::System::Com::CoTaskMemFree(Some(
+                                        ptr.0 as *const c_void,
+                                    ));
+                                    Some(text)
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or_else(|| "расширение".to_owned());
+                        format!("Расширение загружено: {name}")
+                    } else {
+                        format!("Не удалось загрузить расширение {path_text}: {result:?}")
+                    };
+                    push(&queue, WebEvent::Notice(message), &ctx);
+                    Ok(())
+                },
+            ));
+            profile7.AddBrowserExtension(&path_h, &handler).is_ok()
+        }
+    }
+
+    pub fn fetch_cookies(&self, uri: &str, queue: WebQueue, ctx: egui::Context) {
+        let Some(manager) = self.cookie_manager() else {
+            return;
+        };
+        let uri_h = HSTRING::from(uri);
+        let tab_id = self.tab_id;
+        let uri_text = uri.to_owned();
+        let queue = queue.clone();
+        let ctx = ctx.clone();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+            let mut cookies = Vec::new();
+            if result.is_ok() {
+                if let Some(list) = list {
+                    let mut count = 0u32;
+                    unsafe {
+                        let _ = list.Count(&mut count);
+                    }
+                    for index in 0..count {
+                        let Ok(cookie) = (unsafe { list.GetValueAtIndex(index) }) else {
+                            continue;
+                        };
+                        let mut name = PWSTR::null();
+                        let mut value = PWSTR::null();
+                        let mut domain = PWSTR::null();
+                        let mut path = PWSTR::null();
+                        let mut expires = 0f64;
+                        let mut secure = BOOL(0);
+                        let mut http_only = BOOL(0);
+                        let mut session = BOOL(0);
+                        unsafe {
+                            let _ = cookie.Name(&mut name);
+                            let _ = cookie.Value(&mut value);
+                            let _ = cookie.Domain(&mut domain);
+                            let _ = cookie.Path(&mut path);
+                            let _ = cookie.Expires(&mut expires);
+                            let _ = cookie.IsSecure(&mut secure);
+                            let _ = cookie.IsHttpOnly(&mut http_only);
+                            let _ = cookie.IsSession(&mut session);
+                        }
+                        let free = |ptr: PWSTR| {
+                            if !ptr.is_null() {
+                                unsafe {
+                                    windows::Win32::System::Com::CoTaskMemFree(Some(
+                                        ptr.0 as *const c_void,
+                                    ));
+                                }
+                            }
+                        };
+                        let info = CookieInfo {
+                            name: pwstr_string(name),
+                            value: pwstr_string(value),
+                            domain: pwstr_string(domain),
+                            path: pwstr_string(path),
+                            secure: secure.as_bool(),
+                            http_only: http_only.as_bool(),
+                            session: session.as_bool(),
+                            expires,
+                        };
+                        free(name);
+                        free(value);
+                        free(domain);
+                        free(path);
+                        cookies.push(info);
+                    }
+                }
+            }
+            push(&queue, WebEvent::Cookies(tab_id, uri_text.clone(), cookies), &ctx);
+            Ok(())
+        }));
+        unsafe {
+            let _ = manager.GetCookies(&uri_h, &handler);
+        }
+    }
+
+    pub fn delete_cookie(&self, name: &str, uri: &str) -> bool {
+        let Some(manager) = self.cookie_manager() else {
+            return false;
+        };
+        unsafe {
+            manager
+                .DeleteCookies(&HSTRING::from(name), &HSTRING::from(uri))
+                .is_ok()
+        }
+    }
+
+    pub fn delete_cookies_for_uri(&self, uri: &str) {
+        let Some(manager) = self.cookie_manager() else {
+            return;
+        };
+        let manager_cb = manager.clone();
+        let uri_h = HSTRING::from(uri);
+        let uri_text = uri.to_owned();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+            if result.is_ok() {
+                if let Some(list) = list {
+                    let mut count = 0u32;
+                    unsafe {
+                        let _ = list.Count(&mut count);
+                    }
+                    for index in 0..count {
+                        if let Ok(cookie) = (unsafe { list.GetValueAtIndex(index) }) {
+                            let mut name = PWSTR::null();
+                            if unsafe { cookie.Name(&mut name) }.is_ok() {
+                                let name_text = pwstr_string(name);
+                                if !name.is_null() {
+                                    unsafe {
+                                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                                            name.0 as *const c_void,
+                                        ));
+                                    }
+                                }
+                                unsafe {
+                                    let _ = manager_cb.DeleteCookies(
+                                        &HSTRING::from(name_text),
+                                        &HSTRING::from(uri_text.as_str()),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = manager.GetCookies(&uri_h, &handler);
+        }
+    }
+
+    pub fn delete_all_cookies(&self) -> bool {
+        let Some(manager) = self.cookie_manager() else {
+            return false;
+        };
+        unsafe { manager.DeleteAllCookies().is_ok() }
+    }
+
+    /// Save the current page as MHTML (via CDP) or standalone HTML.
+    pub fn save_page(&self, path: &str, mhtml: bool, queue: WebQueue, ctx: egui::Context) {
+        let path_text = path.to_owned();
+        if mhtml {
+            let queue = queue.clone();
+            let ctx = ctx.clone();
+            self.cdp("Page.captureSnapshot", r#"{"format":"mhtml"}"#, move |result, json| {
+                let saved = if result.is_ok() {
+                    serde_json::from_str::<serde_json::Value>(&json)
+                        .ok()
+                        .and_then(|value| value.get("data").and_then(|v| v.as_str()).map(str::to_owned))
+                        .and_then(|data| std::fs::write(&path_text, data).ok())
+                        .is_some()
+                } else {
+                    false
+                };
+                let message = if saved {
+                    format!("Страница сохранена: {path_text}")
+                } else {
+                    "Не удалось сохранить страницу".to_owned()
+                };
+                push(&queue, WebEvent::Notice(message), &ctx);
+            });
+        } else {
+            let queue = queue.clone();
+            let ctx = ctx.clone();
+            self.cdp(
+                "Runtime.evaluate",
+                r#"{"expression":"'<!DOCTYPE html>\n' + document.documentElement.outerHTML","returnByValue":true}"#,
+                move |result, json| {
+                    let html = serde_json::from_str::<serde_json::Value>(&json)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .get("result")
+                                .and_then(|result| result.get("value"))
+                                .and_then(|v| v.as_str())
+                                .map(str::to_owned)
+                        });
+                    let saved = result.is_ok()
+                        && html
+                            .as_ref()
+                            .and_then(|html| std::fs::write(&path_text, html).ok())
+                            .is_some();
+                    let message = if saved {
+                        format!("Страница сохранена: {path_text}")
+                    } else {
+                        "Не удалось сохранить страницу".to_owned()
+                    };
+                    push(&queue, WebEvent::Notice(message), &ctx);
+                },
+            );
+        }
+    }
+
+    /// Fetch the current page's HTML source for `waterwolf://source`.
+    pub fn fetch_source(&self, queue: WebQueue, ctx: egui::Context) {
+        let tab_id = self.tab_id;
+        let queue = queue.clone();
+        let ctx = ctx.clone();
+        self.cdp(
+            "Runtime.evaluate",
+            r#"{"expression":"'<!DOCTYPE html>\n' + document.documentElement.outerHTML","returnByValue":true}"#,
+            move |result, json| {
+                if result.is_err() {
+                    push(&queue, WebEvent::PageSource(tab_id, String::new()), &ctx);
+                    return;
+                }
+                let html = serde_json::from_str::<serde_json::Value>(&json)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("result")
+                            .and_then(|result| result.get("value"))
+                            .and_then(|v| v.as_str())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_default();
+                push(&queue, WebEvent::PageSource(tab_id, html), &ctx);
+            },
+        );
     }
 
     pub fn debug_eval(&self, script: &str) {
@@ -1205,10 +1710,11 @@ fn attach_events(
 
         let q = queue.clone();
         let c = ctx.clone();
+        let https_only = page.https_only.clone();
         let _ = page.core.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
                 let mut uri = String::new();
-                if let Some(args) = args {
+                if let Some(args) = args.as_ref() {
                     let mut value = PWSTR::null();
                     if args.Uri(&mut value).is_ok() {
                         uri = pwstr_string(value);
@@ -1218,8 +1724,29 @@ fn attach_events(
                     }
                 }
                 if uri.is_empty() {
-                    if let Some(core) = sender {
-                        uri = source_of(&core);
+                    if let Some(core) = sender.as_ref() {
+                        uri = source_of(core);
+                    }
+                }
+                if https_only.load(Ordering::Relaxed) && uri.starts_with("http://") {
+                    let host = url::Url::parse(&uri)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let local = host == "localhost"
+                        || host == "127.0.0.1"
+                        || host == "::1"
+                        || host.starts_with("192.168.")
+                        || host.starts_with("10.");
+                    if !local {
+                        if let Some(args) = args.as_ref() {
+                            let _ = args.SetCancel(true);
+                        }
+                        if let Some(core) = sender.as_ref() {
+                            let secure = format!("https://{}", &uri[7..]);
+                            let _ = core.Navigate(&HSTRING::from(secure));
+                        }
+                        return Ok(());
                     }
                 }
                 push(&q, WebEvent::LoadStarted(tab_id, uri), &c);
@@ -1338,6 +1865,106 @@ fn attach_events(
             })),
             &mut token,
         );
+
+        {
+            let q = queue.clone();
+            let c = ctx.clone();
+            let _ = page.core.add_PermissionRequested(
+                &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut uri_ptr = PWSTR::null();
+                    let uri = if args.Uri(&mut uri_ptr).is_ok() {
+                        let text = pwstr_string(uri_ptr);
+                        windows::Win32::System::Com::CoTaskMemFree(Some(
+                            uri_ptr.0 as *const c_void,
+                        ));
+                        text
+                    } else {
+                        String::new()
+                    };
+                    let host = url::Url::parse(&uri)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let host = crate::permissions::normalize_host(&host);
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                    let _ = args.PermissionKind(&mut kind);
+                    let kind_name = permission_kind_name(kind);
+                    if let Some(allow) = cached_permission(&host, kind_name) {
+                        unsafe {
+                            let _ = args.SetState(if allow {
+                                COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                            } else {
+                                COREWEBVIEW2_PERMISSION_STATE_DENY
+                            });
+                            if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                                let _ = args2.SetHandled(true);
+                            }
+                        }
+                        return Ok(());
+                    }
+                    if kind_name == "other" {
+                        unsafe {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                            if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                                let _ = args2.SetHandled(true);
+                            }
+                        }
+                        return Ok(());
+                    }
+                    let Ok(deferral) = (unsafe { args.GetDeferral() }) else {
+                        return Ok(());
+                    };
+                    let request_id = NEXT_PERMISSION_ID.fetch_add(1, Ordering::Relaxed);
+                    PENDING_PERMISSIONS
+                        .get_or_init(|| Mutex::new(HashMap::new()))
+                        .lock()
+                        .ok()
+                        .map(|mut map| {
+                            map.insert(
+                                request_id,
+                                PendingPermission {
+                                    args: args.clone(),
+                                    deferral,
+                                },
+                            );
+                        });
+                    push(
+                        &q,
+                        WebEvent::PermissionRequested {
+                            tab_id,
+                            request_id,
+                            host,
+                            kind: kind_name.to_owned(),
+                        },
+                        &c,
+                    );
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+
+        if let Ok(core8) = page.core.cast::<ICoreWebView2_8>() {
+            let q = queue.clone();
+            let c = ctx.clone();
+            let _ = core8.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |sender, _| {
+                    let playing = sender
+                        .as_ref()
+                        .and_then(|core| core.cast::<ICoreWebView2_8>().ok())
+                        .is_some_and(|core| {
+                            let mut value = BOOL(0);
+                            unsafe { core.IsDocumentPlayingAudio(&mut value).is_ok() && value.as_bool() }
+                        });
+                    push(&q, WebEvent::AudioState(tab_id, playing), &c);
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
 
         let q = queue.clone();
         let c = ctx.clone();

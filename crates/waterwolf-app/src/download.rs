@@ -24,6 +24,7 @@ pub struct DownloadHandle {
     pub received: Arc<AtomicU64>,
     pub total: Arc<AtomicU64>,
     pub cancel: Arc<AtomicBool>,
+    pub paused: Arc<AtomicBool>,
     pub state: Arc<Mutex<DownloadState>>,
 }
 
@@ -37,6 +38,18 @@ impl DownloadHandle {
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::Relaxed);
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
     }
 }
 
@@ -104,6 +117,7 @@ pub fn spawn_download(
         received: Arc::new(AtomicU64::new(0)),
         total: Arc::new(AtomicU64::new(0)),
         cancel: Arc::new(AtomicBool::new(false)),
+        paused: Arc::new(AtomicBool::new(false)),
         state: Arc::new(Mutex::new(DownloadState::Active)),
     };
     let worker = handle.clone();
@@ -297,6 +311,11 @@ fn fetch_to_file(
                     if handle.cancel.load(Ordering::Relaxed) {
                         outcome = Err(Outcome::Cancelled);
                         break;
+                    }
+                    if handle.paused.load(Ordering::Relaxed) {
+                        wake.request_repaint();
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        continue;
                     }
                     let mut available: u32 = 0;
                     if WinHttpQueryDataAvailable(request, &mut available) == 0 {

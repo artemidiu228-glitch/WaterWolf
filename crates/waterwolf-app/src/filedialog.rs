@@ -449,3 +449,61 @@ pub fn reveal_path(path: &str) -> bool {
 pub fn reveal_path(_path: &str) -> bool {
     false
 }
+
+
+/// Pick a directory using the native folder dialog.
+#[cfg(target_os = "windows")]
+pub fn pick_folder(owner_hwnd: isize, title: &str) -> Option<PathBuf> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct BrowseInfoW {
+        hwnd_owner: *mut c_void,
+        pidl_root: *const c_void,
+        display_name: *mut u16,
+        title: *const u16,
+        flags: u32,
+        callback: *const c_void,
+        l_param: isize,
+        image: i32,
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHBrowseForFolderW(info: *const BrowseInfoW) -> *mut c_void;
+        fn SHGetPathFromIDListW(pidl: *const c_void, path: *mut u16) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(ptr: *mut c_void);
+    }
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut display = [0u16; 260];
+    let info = BrowseInfoW {
+        hwnd_owner: owner_hwnd as *mut c_void,
+        pidl_root: std::ptr::null(),
+        display_name: display.as_mut_ptr(),
+        title: title_w.as_ptr(),
+        flags: 0x0001 | 0x0040,
+        callback: std::ptr::null(),
+        l_param: 0,
+        image: 0,
+    };
+    unsafe {
+        let pidl = SHBrowseForFolderW(&info);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path = [0u16; 260];
+        let ok = SHGetPathFromIDListW(pidl, path.as_mut_ptr()) != 0;
+        CoTaskMemFree(pidl);
+        if !ok {
+            return None;
+        }
+        let len = path.iter().position(|&c| c == 0).unwrap_or(0);
+        Some(PathBuf::from(String::from_utf16_lossy(&path[..len])))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_folder(_owner_hwnd: isize, _title: &str) -> Option<PathBuf> {
+    None
+}
