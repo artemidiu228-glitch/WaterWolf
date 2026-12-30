@@ -689,6 +689,9 @@ fn page_css(settings: &crate::settings::Settings) -> String {
             settings.min_font_size
         ));
     }
+    if settings.reduced_motion {
+        css.push_str("*, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }");
+    }
     css
 }
 

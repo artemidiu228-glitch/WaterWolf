@@ -5317,6 +5317,9 @@ impl AppCore {
                 let caret = browser.settings.caret_browsing;
                 browser.settings.set_ui_toggles(enabled, caret);
                 drop(browser);
+                let animation = if enabled { 0.0 } else { egui::Style::default().animation_time };
+                self.egui_ctx.all_styles_mut(|style| style.animation_time = animation);
+                self.apply_page_prefs_all();
                 self.request_repaint();
             },
             Action::SetStartupMode(mode) => {

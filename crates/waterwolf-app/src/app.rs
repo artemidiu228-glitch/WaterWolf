@@ -370,6 +370,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             theme::set_preset(&loaded_settings.theme_preset);
             theme::configure(&cc.egui_ctx);
             cc.egui_ctx.set_zoom_factor(loaded_settings.ui_scale);
+            if loaded_settings.reduced_motion {
+                cc.egui_ctx.all_styles_mut(|style| style.animation_time = 0.0);
+            }
             let core = AppCore::new(cc.egui_ctx.clone());
             Ok(Box::new(App::new(core, initial_urls, monitor, maximized, private_start)))
         }),
