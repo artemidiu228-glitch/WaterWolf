@@ -87,6 +87,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut initial_urls: Vec<String> = Vec::new();
     let mut monitor = None;
     let mut maximized = false;
+    let mut private_start = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -94,6 +95,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 monitor = args.next().and_then(|value| value.parse::<usize>().ok());
             },
             "--maximized" => maximized = true,
+            "--private" => private_start = true,
             _ if arg.starts_with('-') => {},
             _ if !arg.is_empty() => initial_urls.push(arg),
             _ => {},
@@ -125,9 +127,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         "Waterwolf",
         options,
         Box::new(move |cc| {
+            theme::set_light(crate::settings::Settings::load().light_theme);
             theme::configure(&cc.egui_ctx);
             let core = AppCore::new(cc.egui_ctx.clone());
-            Ok(Box::new(App::new(core, initial_urls, monitor, maximized)))
+            Ok(Box::new(App::new(core, initial_urls, monitor, maximized, private_start)))
         }),
     );
     result.map_err(|err| Box::new(err) as Box<dyn std::error::Error>)
@@ -138,6 +141,7 @@ struct App {
     initial_urls: Vec<String>,
     monitor: Option<usize>,
     maximized: bool,
+    private_start: bool,
     initialized: bool,
     close_sent: bool,
     ui_seen: bool,
@@ -157,12 +161,14 @@ impl App {
         initial_urls: Vec<String>,
         monitor: Option<usize>,
         maximized: bool,
+        private_start: bool,
     ) -> Self {
         Self {
             core,
             initial_urls,
             monitor,
             maximized,
+            private_start,
             initialized: false,
             close_sent: false,
             ui_seen: false,
@@ -202,17 +208,25 @@ impl App {
         trace_timing("window created");
         self.core.maybe_import_firefox();
 
-        self.core.new_tab();
+        if self.private_start {
+            self.core.new_private_tab();
+        } else {
+            self.core.new_tab();
+        }
         let urls = std::mem::take(&mut self.initial_urls);
         let restore_session = self.core.browser.borrow().settings.restore_session;
         if urls.is_empty() {
-            if restore_session {
+            if restore_session && !self.private_start {
                 self.core.restore_session();
             }
         } else {
             for (index, url) in urls.iter().enumerate() {
                 if index > 0 {
-                    self.core.new_tab();
+                    if self.private_start {
+                        self.core.new_private_tab();
+                    } else {
+                        self.core.new_tab();
+                    }
                 }
                 self.core.navigate_active(url);
             }
@@ -451,6 +465,10 @@ fn global_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<Action>
         match key {
             Key::T if shift => return Some(Action::RestoreClosedTab),
             Key::T => return Some(Action::NewTab),
+            Key::P if shift => return Some(Action::NewPrivateTab),
+            Key::P => return Some(Action::PrintPage),
+            Key::S if shift => return Some(Action::ScreenshotPage),
+            Key::I if shift => return Some(Action::OpenDevTools),
             Key::W => return Some(Action::CloseActiveTab),
             Key::F => return Some(Action::FindOpen),
             Key::D => return Some(Action::ToggleBookmark),
@@ -486,6 +504,7 @@ fn global_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<Action>
     match key {
         Key::F5 => Some(Action::Reload),
         Key::F11 => Some(Action::ToggleFullscreen),
+        Key::F12 => Some(Action::OpenDevTools),
         Key::ArrowLeft if alt => Some(Action::Back),
         Key::ArrowRight if alt => Some(Action::Forward),
         Key::D if alt => Some(Action::FocusAddressBar),
@@ -644,16 +663,27 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        if self.core.browser.borrow().settings.clear_on_exit {
-            let dir = crate::app::profile_dir().join("WebView2");
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(dir.join("clear-on-exit.pending"), b"1");
+        {
+            let browser = self.core.browser.borrow();
+            if browser.settings.clear_on_exit {
+                let dir = crate::app::profile_dir().join("WebView2");
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::fs::write(dir.join("clear-on-exit.pending"), b"1");
+            }
+        }
+        {
+            let mut browser = self.core.browser.borrow_mut();
+            if browser.settings.clear_history_on_exit {
+                browser.store.clear_history();
+            }
+            browser.passwords.save_if_dirty();
+            browser.store.save_if_dirty();
         }
         self.core.save_session();
-        self.core.browser.borrow_mut().store.save_if_dirty();
+        let _ = std::fs::remove_dir_all(crate::app::profile_dir().join("WebView2-Private"));
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        theme::BG_CHROME.to_normalized_gamma_f32()
+        theme::bg_chrome().to_normalized_gamma_f32()
     }
 }

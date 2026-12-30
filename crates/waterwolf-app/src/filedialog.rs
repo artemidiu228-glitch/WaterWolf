@@ -163,6 +163,17 @@ pub fn pick_files(
 }
 
 #[cfg(target_os = "windows")]
+/// Default folder for screenshots/PDF/update installers: the user's
+/// Downloads folder (created if missing), falling back to the profile dir.
+pub fn downloads_dir() -> PathBuf {
+    let base = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(|home| home.join("Downloads"))
+        .unwrap_or_else(|| crate::app::profile_dir().join("Downloads"));
+    let _ = std::fs::create_dir_all(&base);
+    base
+}
+
 pub fn pick_save_path(window: &Window, suggested_name: &str) -> Option<PathBuf> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let owner_hwnd = match window.window_handle().map(|handle| handle.as_raw()) {

@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, HWND_TOP, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SW_HIDE,
     SW_SHOWNOACTIVATE,
 };
-use windows::core::{BOOL, Interface, PWSTR};
+use windows::core::{BOOL, Interface, PWSTR, HSTRING};
 use wry::{WebViewBuilder, WebViewBuilderExtWindows as _, WebViewExtWindows as _};
 
 use crate::engine::Action;
@@ -62,6 +62,10 @@ pub enum WebEvent {
     DownloadStarted(String, String),
     DownloadProgress(String, u64, u64),
     DownloadCompleted(String, bool),
+    IpcMessage(u64, String),
+    Notice(String),
+    UpdateChecked(std::result::Result<Option<crate::updater::UpdateInfo>, String>),
+    FilterUpdated(std::result::Result<usize, String>),
 }
 
 pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
@@ -136,6 +140,10 @@ fn shortcut_action(vk: u32) -> Option<Action> {
     if ctrl {
         match vk {
             0x54 => return Some(if shift { Action::RestoreClosedTab } else { Action::NewTab }),
+            0x50 if shift => return Some(Action::NewPrivateTab),
+            0x50 => return Some(Action::PrintPage),
+            0x53 if shift => return Some(Action::ScreenshotPage),
+            0x49 if shift => return Some(Action::OpenDevTools),
             0x57 => return Some(Action::CloseActiveTab),
             0x46 => return Some(Action::FindOpen),
             0x44 => return Some(Action::ToggleBookmark),
@@ -169,6 +177,7 @@ fn shortcut_action(vk: u32) -> Option<Action> {
     }
     match vk {
         0x74 => Some(Action::Reload),
+        0x7B => Some(Action::OpenDevTools),
         0x7A => Some(Action::ToggleFullscreen),
         0x25 if alt => Some(Action::Back),
         0x27 if alt => Some(Action::Forward),
@@ -239,6 +248,9 @@ pub struct Page {
     pub zoom: Cell<f64>,
     downloads: RefCell<HashMap<String, ICoreWebView2DownloadOperation>>,
     adblock_enabled: Arc<AtomicBool>,
+    _owner_hwnd: isize,
+    script_id: Rc<RefCell<Option<String>>>,
+    last_dynamic: RefCell<Option<String>>,
 }
 
 impl Page {
@@ -254,10 +266,7 @@ impl Page {
         environment: Option<&ICoreWebView2Environment>,
         download_config: Arc<Mutex<DownloadConfig>>,
     ) -> std::result::Result<Rc<Self>, String> {
-        let script = crate::compat::document_start_script(
-            settings.volume,
-            settings.open_new_in_current,
-        );
+        let script = crate::compat::document_start_script(settings);
         let q_title = queue.clone();
         let ctx_title = ctx.clone();
         let q_new = queue.clone();
@@ -312,22 +321,25 @@ impl Page {
             zoom: Cell::new(1.0),
             downloads: RefCell::new(HashMap::new()),
             adblock_enabled: Arc::new(AtomicBool::new(settings.adblock_enabled)),
+            _owner_hwnd: owner_hwnd,
+            script_id: Rc::new(RefCell::new(None)),
+            last_dynamic: RefCell::new(None),
         });
 
         attach_events(&page, queue, ctx, download_config, owner_hwnd);
         if tab_id != u64::MAX {
             page.install_adblock();
         }
-        page.apply_settings(settings);
-        page.apply_user_agent_override();
-        if url != "about:blank" {
-            page.load(url);
-        }
+        page.apply_emulation(settings);
+        page.update_dynamic_script(
+            settings,
+            if url != "about:blank" { Some(url.to_owned()) } else { None },
+        );
         Ok(page)
     }
 
-    fn apply_user_agent_override(&self) {
-        let params = serde_json::json!({
+    fn apply_user_agent_override(&self, language: &str) {
+        let mut params = serde_json::json!({
             "userAgent": BROWSER_USER_AGENT,
             "userAgentMetadata": {
                 "brands": [
@@ -349,13 +361,193 @@ impl Page {
                 "bitness": "64",
                 "wow64": false
             }
-        })
-        .to_string();
-        self.cdp("Emulation.setUserAgentOverride", &params, |result, json| {
-            if let Err(err) = result {
-                eprintln!("[ua] override failed: {err} {json}");
-            }
         });
+        if !language.is_empty() {
+            params["acceptLanguage"] = serde_json::Value::String(language.to_owned());
+        }
+        self.cdp(
+            "Emulation.setUserAgentOverride",
+            &params.to_string(),
+            |result, json| {
+                if let Err(err) = result {
+                    eprintln!("[ua] override failed: {err} {json}");
+                }
+            },
+        );
+    }
+
+    fn register_dynamic_script(
+        self: &Rc<Self>,
+        source: &str,
+        id_slot: Rc<RefCell<Option<String>>>,
+        load_after: Option<String>,
+    ) {
+        let page = self.clone();
+        let mut load_after = load_after;
+        let fallback = load_after.clone();
+        let source = HSTRING::from(source);
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |result, id| {
+                match result {
+                    Ok(()) => {
+                        let id = HSTRING::from(id).to_string();
+                        if !id.is_empty() {
+                            *id_slot.borrow_mut() = Some(id);
+                        }
+                    }
+                    Err(err) => eprintln!("[script] document-start injection failed: {err:?}"),
+                }
+                if let Some(url) = load_after.take() {
+                    page.load(&url);
+                }
+                Ok(())
+            },
+        ));
+        unsafe {
+            if let Err(err) = self
+                .core
+                .AddScriptToExecuteOnDocumentCreated(&source, &handler)
+            {
+                eprintln!("[script] document-start injection call failed: {err:?}");
+                if let Some(url) = fallback {
+                    self.load(&url);
+                }
+            }
+        }
+    }
+
+    /// Update the CDP script injected into future documents and apply the
+    /// runtime part to the current document. When `load_after` is set, the
+    /// navigation is started once the script registration completed.
+    pub fn update_dynamic_script(
+        self: &Rc<Self>,
+        settings: &crate::settings::Settings,
+        load_after: Option<String>,
+    ) {
+        let source = crate::compat::dynamic_script(settings);
+        if std::env::var_os("WATERWOLF_DEBUG_SCRIPT").is_some() {
+            eprintln!("[script] {}", source.replace('\n', " "));
+        }
+        if load_after.is_none() && *self.last_dynamic.borrow() == Some(source.clone()) {
+            return;
+        }
+        *self.last_dynamic.borrow_mut() = Some(source.clone());
+        let runtime = crate::compat::dynamic_runtime_script(settings);
+        self.eval(&runtime);
+        let old = self.script_id.borrow_mut().take();
+        if let Some(old) = old {
+            let page = self.clone();
+            let id_slot = self.script_id.clone();
+            let source = source.clone();
+            let mut load_after = load_after;
+            let old = HSTRING::from(old);
+            unsafe {
+                if let Err(err) = self.core.RemoveScriptToExecuteOnDocumentCreated(&old) {
+                    eprintln!("[script] remove document-start injection failed: {err:?}");
+                }
+            }
+            page.register_dynamic_script(&source, id_slot.clone(), load_after.take());
+        } else {
+            self.register_dynamic_script(&source, self.script_id.clone(), load_after);
+        }
+    }
+
+    pub fn open_devtools(&self) {
+        unsafe {
+            let _ = self.core.OpenDevToolsWindow();
+        }
+    }
+
+    pub fn print_page(&self) {
+        self.eval("window.print && window.print();");
+    }
+
+    pub fn print_to_pdf(&self, path: &str, queue: WebQueue, ctx: egui::Context) {
+        let result_path = windows::core::HSTRING::from(path);
+        let path_text = path.to_owned();
+        let queue_cb = queue.clone();
+        let ctx_cb = ctx.clone();
+        let handler = PrintToPdfCompletedHandler::create(Box::new(move |result, success| {
+            let message = if result.is_ok() && success {
+                format!("PDF сохранён: {path_text}")
+            } else {
+                "Не удалось сохранить PDF".to_owned()
+            };
+            push(&queue_cb, WebEvent::Notice(message), &ctx_cb);
+            Ok(())
+        }));
+        if let Ok(core7) = self.core.cast::<ICoreWebView2_7>() {
+            unsafe {
+                if let Err(err) = core7.PrintToPdf(
+                    &result_path,
+                    None::<&ICoreWebView2PrintSettings>,
+                    &handler,
+                ) {
+                    push(
+                        &queue,
+                        WebEvent::Notice(format!("Не удалось напечатать PDF: {err}")),
+                        &ctx,
+                    );
+                }
+            }
+        } else {
+            push(
+                &queue,
+                WebEvent::Notice("WebView2 не поддерживает сохранение в PDF".to_owned()),
+                &ctx,
+            );
+        }
+    }
+
+    pub fn capture_screenshot(&self, path: &str, queue: WebQueue, ctx: egui::Context) {
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        use windows::Win32::System::Com::STREAM_SEEK_SET;
+        let stream = match unsafe { CreateStreamOnHGlobal(windows::Win32::Foundation::HGLOBAL::default(), true) } {
+            Ok(stream) => stream,
+            Err(err) => {
+                push(
+                    &queue,
+                    WebEvent::Notice(format!("Не удалось создать поток для скриншота: {err}")),
+                    &ctx,
+                );
+                return;
+            },
+        };
+        let stream_cb = stream.clone();
+        let path_text = path.to_owned();
+        let queue_cb = queue.clone();
+        let ctx_cb = ctx.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            let message = if result.is_ok() {
+                let read = unsafe {
+                    stream_cb.Seek(0, STREAM_SEEK_SET, None).ok();
+                    read_stream(&stream_cb)
+                };
+                match read {
+                    Some(bytes) if !bytes.is_empty() && std::fs::write(&path_text, &bytes).is_ok() => {
+                        format!("Скриншот сохранён: {path_text}")
+                    },
+                    _ => "Не удалось сохранить скриншот".to_owned(),
+                }
+            } else {
+                "Не удалось сделать скриншот".to_owned()
+            };
+            push(&queue_cb, WebEvent::Notice(message), &ctx_cb);
+            Ok(())
+        }));
+        unsafe {
+            if let Err(err) = self.core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &stream,
+                &handler,
+            ) {
+                push(
+                    &queue,
+                    WebEvent::Notice(format!("Не удалось сделать скриншот: {err}")),
+                    &ctx,
+                );
+            }
+        }
     }
 
     pub fn eval(&self, script: &str) {
@@ -495,9 +687,42 @@ impl Page {
         }
     }
 
-    pub fn apply_settings(&self, settings: &crate::settings::Settings) {
+    pub fn apply_settings(self: &Rc<Self>, settings: &crate::settings::Settings) {
+        self.apply_emulation(settings);
+        self.update_dynamic_script(settings, None);
+    }
+
+    fn apply_emulation(&self, settings: &crate::settings::Settings) {
         self.adblock_enabled
             .store(settings.adblock_enabled, Ordering::Relaxed);
+        self.apply_user_agent_override(&settings.page_language);
+        self.cdp(
+            "Emulation.setAutoDarkModeOverride",
+            &serde_json::json!({"enabled": settings.force_dark_mode}).to_string(),
+            |_, _| {},
+        );
+        let media = if settings.force_dark_mode {
+            serde_json::json!({"features": [{"name": "prefers-color-scheme", "value": "dark"}]})
+        } else {
+            serde_json::json!({"features": []})
+        };
+        self.cdp("Emulation.setEmulatedMedia", &media.to_string(), |_, _| {});
+        self.cdp(
+            "Emulation.setLocaleOverride",
+            &serde_json::json!({"locale": settings.page_language}).to_string(),
+            |_, _| {},
+        );
+        let size = if settings.page_font_size > 0 {
+            settings.page_font_size as f64
+        } else {
+            16.0
+        };
+        let fixed = (size * 0.8125).round().max(10.0);
+        self.cdp(
+            "Page.setFontSizes",
+            &serde_json::json!({"fontSizes": {"standard": size, "fixed": fixed}}).to_string(),
+            |_, _| {},
+        );
         unsafe {
             if let Ok(core_settings) = self.core.Settings() {
                 let _ = core_settings.SetAreDefaultContextMenusEnabled(settings.context_menu_enabled);
@@ -1087,6 +1312,8 @@ fn attach_events(
             );
         }
 
+        let q = queue.clone();
+        let c = ctx.clone();
         let _ = page.core.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else {
@@ -1100,6 +1327,9 @@ fn attach_events(
                         for line in text.lines() {
                             eprintln!("js {line}");
                         }
+                    }
+                    if !text.starts_with("wwlog ") {
+                        push(&q, WebEvent::IpcMessage(tab_id, text), &c);
                     }
                 }
                 Ok(())
@@ -1165,7 +1395,7 @@ fn read_stream(stream: &IStream) -> Option<Vec<u8>> {
             break;
         }
         data.extend_from_slice(&buffer[..read as usize]);
-        if data.len() > 1024 * 1024 {
+        if data.len() > 32 * 1024 * 1024 {
             break;
         }
     }

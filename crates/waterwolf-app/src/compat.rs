@@ -510,9 +510,9 @@ const FPS_LOG_SCRIPT: &str = r#"(function () {
 /// Console bridge used by tests: forwards page console output to the host
 /// (which prints it when `WATERWOLF_DEBUG_JS` is set).
 const DEBUG_JS_SCRIPT: &str = r#"(function () {
-  if (!window.chrome || !window.chrome.webview || !window.chrome.webview.postMessage) return;
   function send(level, args) {
     try {
+      if (!window.chrome || !window.chrome.webview || !window.chrome.webview.postMessage) return;
       var parts = [];
       for (var i = 0; i < args.length; i++) {
         var a = args[i];
@@ -540,8 +540,8 @@ const DEBUG_JS_SCRIPT: &str = r#"(function () {
   });
 })();"#;
 
-/// Full initialization script installed on every WebView2 document before
-/// any page script runs.
+/// Wrap an initialization script snippet so an error in one helper never
+/// prevents the remaining helpers from running.
 fn push_wrapped(script: &mut String, source: &str) {
     script.push_str("try {\n");
     script.push_str(source);
@@ -550,11 +550,11 @@ fn push_wrapped(script: &mut String, source: &str) {
     );
 }
 
-/// Full initialization script installed on every WebView2 document before
-/// any page script runs.
-pub fn document_start_script(volume: f32, open_new_in_current: bool) -> String {
-    let volume = if volume.is_finite() {
-        volume.clamp(0.0, 1.0)
+/// Core initialization script installed by wry on every document: volume,
+/// open-new-in-current, find, FPS diagnostics and the animation shim.
+pub fn document_start_script(settings: &crate::settings::Settings) -> String {
+    let volume = if settings.volume.is_finite() {
+        settings.volume.clamp(0.0, 1.0)
     } else {
         1.0
     };
@@ -562,7 +562,7 @@ pub fn document_start_script(volume: f32, open_new_in_current: bool) -> String {
     script.push_str("window.__wwVolume = ");
     script.push_str(&format!("{volume:.3}"));
     script.push_str(";\nwindow.__wwOpenNewInCurrent = ");
-    script.push_str(if open_new_in_current { "true" } else { "false" });
+    script.push_str(if settings.open_new_in_current { "true" } else { "false" });
     script.push_str(";\n");
     if std::env::var_os("WATERWOLF_DEBUG_JS").is_some() {
         push_wrapped(&mut script, DEBUG_JS_SCRIPT);
@@ -576,3 +576,143 @@ pub fn document_start_script(volume: f32, open_new_in_current: bool) -> String {
     }
     script
 }
+
+/// Settings-dependent script registered through CDP
+/// `Page.addScriptToEvaluateOnNewDocument`, so changing theme-level page
+/// preferences, cosmetic rules, userscripts or the password manager applies to
+/// future navigations without recreating the WebView.
+pub fn dynamic_script(settings: &crate::settings::Settings) -> String {
+    let mut script = String::new();
+    script.push_str("window.__wwSpellcheck = ");
+    script.push_str(if settings.spellcheck_enabled { "true" } else { "false" });
+    script.push_str(";\n");
+    push_wrapped(&mut script, SPELLCHECK_SCRIPT);
+    if settings.password_manager_enabled {
+        push_wrapped(&mut script, LOGIN_CAPTURE_SCRIPT);
+    }
+    if settings.adblock_enabled && settings.adblock_cosmetic_enabled {
+        let rules = crate::adblock::cosmetic_rules_json();
+        let css_script = COSMETIC_SCRIPT.replace("__WW_COSMETIC_RULES__", &rules);
+        push_wrapped(&mut script, &css_script);
+    }
+    if !settings.page_font.is_empty() {
+        let css = font_css(&settings.page_font);
+        let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_owned());
+        let font_script = format!(
+            "(function(){{var css={css_json};function add(){{var root=document.head||document.body;if(!root)return;var old=document.querySelectorAll('style[data-waterwolf-font]');for(var i=0;i<old.length;i++)old[i].remove();var el=document.createElement('style');el.setAttribute('data-waterwolf-font','');el.textContent=css;root.appendChild(el);}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();}})();"
+        );
+        push_wrapped(&mut script, &font_script);
+    }
+    if settings.user_scripts_enabled {
+        let scripts = crate::userscripts::load_scripts();
+        if !scripts.is_empty() {
+            script.push_str(&crate::userscripts::injection_script(&scripts));
+            script.push('\n');
+        }
+    }
+    script
+}
+
+/// Runtime part of `dynamic_script` applied to the already loaded document.
+pub fn dynamic_runtime_script(settings: &crate::settings::Settings) -> String {
+    let mut script = String::new();
+    script.push_str("window.__wwSpellcheck = ");
+    script.push_str(if settings.spellcheck_enabled { "true" } else { "false" });
+    script.push_str(";\n");
+    push_wrapped(&mut script, SPELLCHECK_SCRIPT);
+    if settings.adblock_enabled && settings.adblock_cosmetic_enabled {
+        let rules = crate::adblock::cosmetic_rules_json();
+        let css_script = COSMETIC_SCRIPT.replace("__WW_COSMETIC_RULES__", &rules);
+        push_wrapped(&mut script, &css_script);
+    } else {
+        script.push_str("(function(){var old=document.querySelectorAll('style[data-waterwolf-cosmetic]');for(var i=0;i<old.length;i++)old[i].remove();})();\n");
+    }
+    if !settings.page_font.is_empty() {
+        let css = font_css(&settings.page_font);
+        let css_json = serde_json::to_string(&css).unwrap_or_else(|_| "\"\"".to_owned());
+        script.push_str(&format!(
+            "(function(){{function add(){{var root=document.head||document.body;if(!root)return;var old=document.querySelectorAll('style[data-waterwolf-font]');for(var i=0;i<old.length;i++)old[i].remove();var el=document.createElement('style');el.setAttribute('data-waterwolf-font','');el.textContent={css_json};root.appendChild(el);}}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',add);else add();}})();\n"
+        ));
+    } else {
+        script.push_str("(function(){var old=document.querySelectorAll('style[data-waterwolf-font]');for(var i=0;i<old.length;i++)old[i].remove();})();\n");
+    }
+    script
+}
+
+fn font_css(font: &str) -> String {
+    let family = match font {
+        "serif" => "Georgia, 'Times New Roman', serif",
+        "mono" => "Consolas, 'Courier New', monospace",
+        _ => "'Segoe UI', Arial, sans-serif",
+    };
+    format!(
+        "html, body, body p, body div, body span, body a, body li, body td, body th, body input, body textarea, body button, body select {{ font-family: {family} !important; }}"
+    )
+}
+
+const SPELLCHECK_SCRIPT: &str = r#"(function () {
+  var enabled = window.__wwSpellcheck !== false;
+  function apply(el) {
+    if (!el || !el.tagName) return;
+    var tag = el.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !el.isContentEditable) return;
+    if (tag === 'INPUT') {
+      var type = (el.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'password' || type === 'email' || type === 'number' || type === 'checkbox' || type === 'radio') return;
+    }
+    try { el.spellcheck = enabled; } catch (e) {}
+  }
+  function applyAll() {
+    var list = document.querySelectorAll('input, textarea, [contenteditable]');
+    for (var i = 0; i < list.length; i++) apply(list[i]);
+  }
+  document.addEventListener('focusin', function (e) { apply(e.target); }, true);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', applyAll);
+  else applyAll();
+})();"#;
+
+const LOGIN_CAPTURE_SCRIPT: &str = r#"(function () {
+  if (window.top !== window) return;
+  if (window.__wwLoginCaptureInstalled) return;
+  window.__wwLoginCaptureInstalled = true;
+  function send(form) {
+    try {
+      if (!form || !form.querySelector) return;
+      if (!window.chrome || !window.chrome.webview || !window.chrome.webview.postMessage) return;
+      var pass = form.querySelector('input[type="password"]');
+      if (!pass || !pass.value) return;
+      var user = form.querySelector('input[type="email"], input[type="text"], input[type="tel"], input[name*="user" i], input[name*="login" i], input[name*="email" i], input[autocomplete*="username" i]');
+      var msg = { ww: 'login', host: location.hostname, username: user ? user.value : '', password: pass.value };
+      window.chrome.webview.postMessage(JSON.stringify(msg));
+    } catch (e) {}
+  }
+  document.addEventListener('submit', function (e) { send(e.target); }, true);
+})();"#;
+
+const COSMETIC_SCRIPT: &str = r#"(function () {
+  var rules = __WW_COSMETIC_RULES__;
+  if (!rules || !rules.length) return;
+  var host = (location.hostname || '').toLowerCase().replace(/\.$/, '');
+  var sels = [];
+  for (var i = 0; i < rules.length; i++) {
+    var rule = rules[i];
+    var scope = rule.host;
+    if (scope && host !== scope && host.slice(-(scope.length + 1)) !== '.' + scope) continue;
+    if (rule.selector && sels.indexOf(rule.selector) < 0) sels.push(rule.selector);
+  }
+  if (!sels.length) return;
+  var css = sels.join(',') + '{display:none !important;}';
+  function add() {
+    try {
+      var old = document.querySelectorAll('style[data-waterwolf-cosmetic]');
+      for (var j = 0; j < old.length; j++) old[j].remove();
+      var el = document.createElement('style');
+      el.setAttribute('data-waterwolf-cosmetic', '');
+      el.textContent = css;
+      (document.head || document.documentElement || document).appendChild(el);
+    } catch (e) {}
+  }
+  if (document.documentElement) add();
+  else document.addEventListener('DOMContentLoaded', add);
+})();"#;
+

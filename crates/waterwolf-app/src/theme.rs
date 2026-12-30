@@ -9,25 +9,49 @@ pub const CHROME_H: f32 = TABBAR_H + TOOLBAR_H;
 pub const VERTICAL_TABS_W: f32 = 200.0;
 pub const VERTICAL_HEADER_H: f32 = 48.0;
 
-pub const BG_CHROME: Color32 = Color32::from_rgb(0x12, 0x15, 0x1d);
-pub const BG_TOOLBAR: Color32 = Color32::from_rgb(0x1d, 0x22, 0x2e);
-pub const BG_OMNIBOX: Color32 = Color32::from_rgb(0x12, 0x16, 0x20);
-pub const BG_OMNIBOX_FOCUS: Color32 = Color32::from_rgb(0x0d, 0x11, 0x18);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(0x2b, 0x33, 0x45);
-pub const BORDER_FOCUS: Color32 = Color32::from_rgb(0x4d, 0xa8, 0xff);
-pub const ACCENT: Color32 = Color32::from_rgb(0x4d, 0xa8, 0xff);
-pub const ACCENT_DEEP: Color32 = Color32::from_rgb(0x1f, 0x6f, 0xd1);
-pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xed, 0xf5);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x93, 0x9f, 0xb5);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x62, 0x6e, 0x84);
-pub const DANGER: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
-pub const START_TOP: Color32 = Color32::from_rgb(0x0e, 0x12, 0x1a);
-pub const START_BOTTOM: Color32 = Color32::from_rgb(0x17, 0x1e, 0x2c);
-pub const PANEL_BG: Color32 = Color32::from_rgb(0x1a, 0x1f, 0x2b);
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Translucent white used for hover/selection overlays.
-pub const fn overlay(alpha: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+static LIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_light(light: bool) {
+    LIGHT.store(light, Ordering::Relaxed);
+}
+
+pub fn is_light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+fn pick(dark: Color32, light: Color32) -> Color32 {
+    if is_light() { light } else { dark }
+}
+
+pub fn bg_chrome() -> Color32 { pick(Color32::from_rgb(0x12, 0x15, 0x1d), Color32::from_rgb(0xe8, 0xec, 0xf3)) }
+pub fn bg_toolbar() -> Color32 { pick(Color32::from_rgb(0x1d, 0x22, 0x2e), Color32::from_rgb(0xf5, 0xf7, 0xfb)) }
+pub fn bg_omnibox() -> Color32 { pick(Color32::from_rgb(0x12, 0x16, 0x20), Color32::from_rgb(0xff, 0xff, 0xff)) }
+pub fn bg_omnibox_focus() -> Color32 { pick(Color32::from_rgb(0x0d, 0x11, 0x18), Color32::from_rgb(0xff, 0xff, 0xff)) }
+pub fn border_subtle() -> Color32 { pick(Color32::from_rgb(0x2b, 0x33, 0x45), Color32::from_rgb(0xc8, 0xd1, 0xdf)) }
+pub fn border_focus() -> Color32 { pick(Color32::from_rgb(0x4d, 0xa8, 0xff), Color32::from_rgb(0x1f, 0x6f, 0xd1)) }
+pub fn accent() -> Color32 { pick(Color32::from_rgb(0x4d, 0xa8, 0xff), Color32::from_rgb(0x1f, 0x6f, 0xd1)) }
+pub fn accent_deep() -> Color32 { pick(Color32::from_rgb(0x1f, 0x6f, 0xd1), Color32::from_rgb(0x15, 0x5b, 0xb0)) }
+pub fn text() -> Color32 { pick(Color32::from_rgb(0xe8, 0xed, 0xf5), Color32::from_rgb(0x18, 0x20, 0x2e)) }
+pub fn text_muted() -> Color32 { pick(Color32::from_rgb(0x93, 0x9f, 0xb5), Color32::from_rgb(0x52, 0x60, 0x78)) }
+pub fn text_faint() -> Color32 { pick(Color32::from_rgb(0x62, 0x6e, 0x84), Color32::from_rgb(0x7b, 0x87, 0x9b)) }
+pub fn danger() -> Color32 { pick(Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0xc9, 0x34, 0x3b)) }
+pub fn start_top() -> Color32 { pick(Color32::from_rgb(0x0e, 0x12, 0x1a), Color32::from_rgb(0xf2, 0xf5, 0xfa)) }
+pub fn start_bottom() -> Color32 { pick(Color32::from_rgb(0x17, 0x1e, 0x2c), Color32::from_rgb(0xdc, 0xe5, 0xf1)) }
+pub fn page_bg() -> Color32 { pick(Color32::from_rgb(0x16, 0x1a, 0x24), Color32::from_rgb(0xf2, 0xf5, 0xfa)) }
+pub fn sidebar_bg() -> Color32 { pick(Color32::from_rgb(0x13, 0x17, 0x20), Color32::from_rgb(0xe9, 0xed, 0xf4)) }
+pub fn footer_bg() -> Color32 { pick(Color32::from_rgb(0x12, 0x16, 0x1f), Color32::from_rgb(0xe4, 0xe9, 0xf1)) }
+pub fn card_bg() -> Color32 { pick(Color32::from_rgb(0x16, 0x1b, 0x26), Color32::from_rgb(0xff, 0xff, 0xff)) }
+pub fn panel_bg() -> Color32 { pick(Color32::from_rgb(0x1a, 0x1f, 0x2b), Color32::from_rgb(0xff, 0xff, 0xff)) }
+
+/// Translucent overlay used for hover/selection: white on dark, black on light.
+pub fn overlay(alpha: u8) -> Color32 {
+    if is_light() {
+        Color32::from_rgba_premultiplied(0, 0, 0, alpha)
+    } else {
+        Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+    }
 }
 
 pub fn semibold() -> FontFamily {
@@ -114,17 +138,17 @@ pub fn configure(ctx: &Context) {
 
     ctx.set_fonts(fonts);
 
-    let mut visuals = Visuals::dark();
-    visuals.panel_fill = BG_CHROME;
-    visuals.window_fill = PANEL_BG;
-    visuals.extreme_bg_color = BG_OMNIBOX;
-    visuals.faint_bg_color = Color32::from_rgb(0x17, 0x1c, 0x27);
-    visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = ACCENT_DEEP;
-    visuals.selection.stroke = egui::Stroke::new(1.0, Color32::WHITE);
-    visuals.window_stroke = egui::Stroke::new(1.0, BORDER_SUBTLE);
+    let mut visuals = if is_light() { Visuals::light() } else { Visuals::dark() };
+    visuals.panel_fill = bg_chrome();
+    visuals.window_fill = panel_bg();
+    visuals.extreme_bg_color = bg_omnibox();
+    visuals.faint_bg_color = pick(Color32::from_rgb(0x17, 0x1c, 0x27), Color32::from_rgb(0xed, 0xf1, 0xf7));
+    visuals.override_text_color = Some(text());
+    visuals.selection.bg_fill = accent_deep();
+    visuals.selection.stroke = egui::Stroke::new(1.0, if is_light() { Color32::WHITE } else { Color32::WHITE });
+    visuals.window_stroke = egui::Stroke::new(1.0, border_subtle());
     visuals.window_corner_radius = egui::CornerRadius::same(10);
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER_SUBTLE);
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, border_subtle());
     visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.hovered.weak_bg_fill = overlay(22);
     visuals.widgets.active.weak_bg_fill = overlay(34);
@@ -132,6 +156,6 @@ pub fn configure(ctx: &Context) {
 
     ctx.options_mut(|options| {
         options.zoom_with_keyboard = false;
-        options.fallback_theme = egui::Theme::Dark;
+        options.fallback_theme = if is_light() { egui::Theme::Light } else { egui::Theme::Dark };
     });
 }

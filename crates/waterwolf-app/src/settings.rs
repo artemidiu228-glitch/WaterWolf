@@ -29,6 +29,25 @@ pub const SEARCH_ENGINES: [SearchEngine; 3] = [
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "https://duckduckgo.com/?q=%s";
 pub const DEFAULT_SEARCH_NAME: &str = "DuckDuckGo";
 
+pub const PAGE_FONTS: [(&str, &str); 4] = [
+    ("", "Как на сайте"),
+    ("sans", "Без засечек"),
+    ("serif", "С засечками"),
+    ("mono", "Моноширинная"),
+];
+
+pub const PAGE_LANGUAGES: [(&str, &str); 7] = [
+    ("", "Системный"),
+    ("ru-RU", "Русский"),
+    ("en-US", "English (US)"),
+    ("en-GB", "English (UK)"),
+    ("de-DE", "Deutsch"),
+    ("fr-FR", "Français"),
+    ("es-ES", "Español"),
+];
+
+pub const HISTORY_RETENTIONS: [u32; 5] = [0, 7, 30, 90, 365];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
     /// Search URL template; `%s` is replaced with the encoded query.
@@ -84,6 +103,48 @@ pub struct Settings {
     /// Memory budget in MiB for automatic tab unloading (0 = disabled).
     #[serde(default = "default_memory_budget")]
     pub memory_budget_mb: u32,
+    /// Light color theme instead of the default dark one.
+    #[serde(default)]
+    pub light_theme: bool,
+    /// Page font override: "", "sans", "serif" or "mono".
+    #[serde(default)]
+    pub page_font: String,
+    /// Default page font size in px (0 = site default).
+    #[serde(default)]
+    pub page_font_size: u32,
+    /// Accept-Language / navigator.language override ("" = system).
+    #[serde(default)]
+    pub page_language: String,
+    /// Force dark mode for websites (CDP auto dark mode).
+    #[serde(default)]
+    pub force_dark_mode: bool,
+    /// Enable spellcheck attributes on editable fields.
+    #[serde(default = "default_true")]
+    pub spellcheck_enabled: bool,
+    /// Keep history for this many days (0 = forever).
+    #[serde(default)]
+    pub history_retention_days: u32,
+    /// Clear browsing history when the browser exits.
+    #[serde(default)]
+    pub clear_history_on_exit: bool,
+    /// Built-in encrypted password manager.
+    #[serde(default = "default_true")]
+    pub password_manager_enabled: bool,
+    /// Hide ad placeholders left in the page markup (cosmetic filtering).
+    #[serde(default = "default_true")]
+    pub adblock_cosmetic_enabled: bool,
+    /// Load user scripts from the profile `userscripts` folder.
+    #[serde(default = "default_true")]
+    pub user_scripts_enabled: bool,
+    /// Check GitHub Releases for updates in the background once a day.
+    #[serde(default = "default_true")]
+    pub update_check_enabled: bool,
+    /// Unix timestamp of the last update check.
+    #[serde(default)]
+    pub last_update_check: u64,
+    /// Unix timestamp of the last filter list update.
+    #[serde(default)]
+    pub last_filter_update: u64,
 }
 
 fn default_template() -> String {
@@ -135,6 +196,20 @@ impl Default for Settings {
             ask_where_to_save: false,
             clear_on_exit: false,
             memory_budget_mb: default_memory_budget(),
+            light_theme: false,
+            page_font: String::new(),
+            page_font_size: 0,
+            page_language: String::new(),
+            force_dark_mode: false,
+            spellcheck_enabled: true,
+            history_retention_days: 0,
+            clear_history_on_exit: false,
+            password_manager_enabled: true,
+            adblock_cosmetic_enabled: true,
+            user_scripts_enabled: true,
+            update_check_enabled: true,
+            last_update_check: 0,
+            last_filter_update: 0,
         }
     }
 }
@@ -163,6 +238,18 @@ impl Settings {
         settings.default_zoom = settings.default_zoom.clamp(0.5, 2.0);
         if settings.tracking_prevention > 3 {
             settings.tracking_prevention = default_tracking();
+        }
+        if !matches!(settings.page_font.as_str(), "" | "sans" | "serif" | "mono") {
+            settings.page_font.clear();
+        }
+        if settings.page_font_size != 0 && !(12..=24).contains(&settings.page_font_size) {
+            settings.page_font_size = 0;
+        }
+        if !PAGE_LANGUAGES.iter().any(|(code, _)| *code == settings.page_language) {
+            settings.page_language.clear();
+        }
+        if !HISTORY_RETENTIONS.contains(&settings.history_retention_days) {
+            settings.history_retention_days = 0;
         }
         settings
     }
@@ -288,6 +375,73 @@ impl Settings {
 
     pub fn set_memory_budget(&mut self, mb: u32) {
         self.memory_budget_mb = mb;
+        self.save();
+    }
+
+    pub fn set_light_theme(&mut self, light: bool) {
+        self.light_theme = light;
+        self.save();
+    }
+
+    pub fn set_page_font(&mut self, font: &str) {
+        self.page_font = match font {
+            "sans" | "serif" | "mono" => font.to_owned(),
+            _ => String::new(),
+        };
+        self.save();
+    }
+
+    pub fn set_page_font_size(&mut self, size: u32) {
+        self.page_font_size = if (12..=24).contains(&size) { size } else { 0 };
+        self.save();
+    }
+
+    pub fn set_page_language(&mut self, language: &str) {
+        self.page_language = if PAGE_LANGUAGES.iter().any(|(code, _)| *code == language) {
+            language.to_owned()
+        } else {
+            String::new()
+        };
+        self.save();
+    }
+
+    pub fn set_force_dark_mode(&mut self, enabled: bool) {
+        self.force_dark_mode = enabled;
+        self.save();
+    }
+
+    pub fn set_spellcheck_enabled(&mut self, enabled: bool) {
+        self.spellcheck_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_history_retention_days(&mut self, days: u32) {
+        self.history_retention_days = if HISTORY_RETENTIONS.contains(&days) { days } else { 0 };
+        self.save();
+    }
+
+    pub fn set_clear_history_on_exit(&mut self, enabled: bool) {
+        self.clear_history_on_exit = enabled;
+        self.save();
+    }
+
+    pub fn set_password_manager_enabled(&mut self, enabled: bool) {
+        self.password_manager_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_adblock_cosmetic_enabled(&mut self, enabled: bool) {
+        self.adblock_cosmetic_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_user_scripts_enabled(&mut self, enabled: bool) {
+        self.user_scripts_enabled = enabled;
+        self.save();
+    }
+
+    pub fn set_update_check_enabled(&mut self, enabled: bool) {
+        self.update_check_enabled = enabled;
         self.save();
     }
 

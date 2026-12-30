@@ -307,6 +307,22 @@ impl Store {
         self.bump();
     }
 
+    /// Drop history entries older than `days` days (0 = keep everything).
+    pub fn prune_history(&mut self, days: u32) -> usize {
+        if days == 0 {
+            return 0;
+        }
+        let cutoff = now_unix().saturating_sub(days as u64 * 86_400);
+        let before = self.history.len();
+        self.history.retain(|entry| entry.last_visit >= cutoff);
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.history_dirty = true;
+            self.bump();
+        }
+        removed
+    }
+
     pub fn remove_history_entry(&mut self, url: &str) {
         let before = self.history.len();
         self.history.retain(|entry| entry.url != url);
@@ -413,5 +429,34 @@ impl Store {
             write_json(&quick_links_path(), &self.quick_links);
             self.quick_links_dirty = false;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_history_respects_retention_days() {
+        let now = now_unix();
+        let mut store = Store::default();
+        store.history = vec![
+            HistoryEntry {
+                url: "https://old.example/".into(),
+                title: "Old".into(),
+                last_visit: now.saturating_sub(40 * 86_400),
+                visits: 1,
+            },
+            HistoryEntry {
+                url: "https://fresh.example/".into(),
+                title: "Fresh".into(),
+                last_visit: now.saturating_sub(86_400),
+                visits: 1,
+            },
+        ];
+        assert_eq!(store.prune_history(30), 1);
+        assert_eq!(store.history.len(), 1);
+        assert_eq!(store.history[0].url, "https://fresh.example/");
+        assert_eq!(store.prune_history(0), 0);
     }
 }

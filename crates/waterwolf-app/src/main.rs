@@ -12,15 +12,22 @@ mod download;
 mod engine;
 mod favicons;
 mod firefox_import;
+mod net;
+mod passwords;
 mod filedialog;
 mod settings;
 mod store;
 mod theme;
 mod timeutil;
 mod ui;
+mod updater;
+mod userscripts;
 mod webview;
 
 use std::process::ExitCode;
+
+/// User-visible Waterwolf version.
+pub const VERSION: &str = "0.7.0";
 
 fn main() -> ExitCode {
     match app::run() {
