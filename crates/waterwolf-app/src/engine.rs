@@ -329,6 +329,7 @@ pub enum Action {
     SetPasswordSave(bool),
     SetTrackingPrevention(u8),
     SetDownloadFolder(String),
+    SetAskWhereToSave(bool),
     SetClearOnExit(bool),
     SetMemoryBudget(u32),
     ClearSiteData,
@@ -367,6 +368,8 @@ pub struct AppCore {
     focus_target: Cell<Option<u64>>,
     import_worker: RefCell<Option<ImportWorker>>,
     clear_worker: RefCell<Option<(Rc<Page>, Instant)>>,
+    web_environment: RefCell<Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>>,
+    download_config: Arc<Mutex<crate::webview::DownloadConfig>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,6 +394,11 @@ struct ImportWorker {
 
 impl AppCore {
     pub fn new(egui_ctx: egui::Context) -> Rc<Self> {
+        let browser = Browser::new(egui_ctx.clone());
+        let download_config = Arc::new(Mutex::new(crate::webview::DownloadConfig {
+            ask_where: browser.settings.ask_where_to_save,
+            folder: browser.settings.download_folder.clone(),
+        }));
         let data_dir = profile_dir().join("WebView2");
         let clear_marker = data_dir.join("clear-on-exit.pending");
         if clear_marker.is_file() {
@@ -401,7 +409,7 @@ impl AppCore {
             }
         }
         Rc::new(Self {
-            browser: RefCell::new(Browser::new(egui_ctx.clone())),
+            browser: RefCell::new(browser),
             scale_factor: Cell::new(1.0),
             egui_ctx,
             window: RefCell::new(None),
@@ -414,6 +422,8 @@ impl AppCore {
             focus_target: Cell::new(None),
             import_worker: RefCell::new(None),
             clear_worker: RefCell::new(None),
+            web_environment: RefCell::new(None),
+            download_config,
         })
     }
 
@@ -602,6 +612,7 @@ impl AppCore {
                 }
                 if let Some(page) = page_to_prefs {
                     self.apply_page_prefs_to(&page);
+                    page.fetch_favicon(self.web_queue.clone(), self.egui_ctx.clone());
                     if std::env::var_os("WATERWOLF_DEBUG_EVAL").is_some() {
                         page.debug_eval(
                             "try { window.ipc && window.ipc.postMessage('from-ipc'); } catch (e) {} try { window.chrome && window.chrome.webview && window.chrome.webview.postMessage('from-webview'); } catch (e) {} JSON.stringify({find:typeof window.__wwFind,vol:typeof window.__wwSetVolume,volVal:window.__wwVolume,open:window.__wwOpenNewInCurrent,chrome:typeof window.chrome,webview:(window.chrome&&window.chrome.webview)?typeof window.chrome.webview.postMessage:'no',ipc:typeof window.ipc,probe:window.__probe_ran||'none',title:document.title,dpr:window.devicePixelRatio,body:(document.body?document.body.innerText.slice(0,200):'')})",
@@ -701,6 +712,64 @@ impl AppCore {
                     crate::app::perform_action(self, action);
                 }
             },
+            WebEvent::DownloadStarted(url, path) => {
+                let filename = std::path::Path::new(&path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("download")
+                    .to_owned();
+                let mut browser = self.browser.borrow_mut();
+                browser
+                    .store
+                    .add_download(&url, &filename, &path, crate::timeutil::now_unix());
+                drop(browser);
+                self.request_repaint();
+            },
+            WebEvent::DownloadProgress(url, received, total) => {
+                let mut browser = self.browser.borrow_mut();
+                if let Some(entry) = browser
+                    .store
+                    .downloads
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| entry.url == url && entry.state == "active")
+                {
+                    entry.received = received;
+                    if total > 0 {
+                        entry.total = total;
+                    }
+                    browser.store.mark_downloads_dirty();
+                }
+                drop(browser);
+                self.request_repaint();
+            },
+            WebEvent::DownloadCompleted(url, success) => {
+                let mut browser = self.browser.borrow_mut();
+                if let Some(entry) = browser
+                    .store
+                    .downloads
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| entry.url == url && entry.state == "active")
+                {
+                    if success {
+                        entry.state = "done".to_owned();
+                        if let Ok(meta) = std::fs::metadata(&entry.path) {
+                            entry.received = meta.len();
+                            entry.total = meta.len();
+                        }
+                    } else {
+                        entry.state = "failed".to_owned();
+                        if entry.error.is_empty() {
+                            entry.error = "загрузка прервана".to_owned();
+                        }
+                    }
+                    entry.finished = crate::timeutil::now_unix();
+                    browser.store.mark_downloads_dirty();
+                }
+                drop(browser);
+                self.request_repaint();
+            },
             WebEvent::SiteDataCleared => {
                 self.browser.borrow_mut().settings_status =
                     "Данные сайтов (cookies, localStorage, кэш) очищены".to_owned();
@@ -793,6 +862,8 @@ impl AppCore {
                 self.web_queue.clone(),
                 self.egui_ctx.clone(),
                 &settings_snapshot,
+                None,
+                self.download_config.clone(),
             )
         };
         let page = match page {
@@ -1488,6 +1559,7 @@ impl AppCore {
         crate::app::trace_timing("webview create start");
         let page_result = {
             let mut context = self.web_context.borrow_mut();
+            let environment = self.web_environment.borrow().clone();
             Page::new(
                 window.as_ref(),
                 &mut context,
@@ -1496,10 +1568,16 @@ impl AppCore {
                 self.web_queue.clone(),
                 self.egui_ctx.clone(),
                 &settings_snapshot,
+                environment.as_ref(),
+                self.download_config.clone(),
             )
         };
         match page_result {
             Ok(page) => {
+                if self.web_environment.borrow().is_none() {
+                    *self.web_environment.borrow_mut() =
+                        Some(wry::WebViewExtWindows::environment(&page.webview));
+                }
                 let saved_zoom = {
                     let mut browser = self.browser.borrow_mut();
                     let saved = browser
@@ -2092,6 +2170,8 @@ impl AppCore {
                 self.web_queue.clone(),
                 self.egui_ctx.clone(),
                 &settings_snapshot,
+                None,
+                self.download_config.clone(),
             )
         };
         if let Ok(page) = page {
@@ -2354,8 +2434,25 @@ impl AppCore {
                     browser.settings.set_download_folder(&folder);
                     browser.settings_download_input =
                         browser.settings.download_folder.clone();
+                    let mut config = self
+                        .download_config
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    config.folder = browser.settings.download_folder.clone();
                 }
                 self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetAskWhereToSave(enabled) => {
+                {
+                    let mut browser = self.browser.borrow_mut();
+                    browser.settings.set_ask_where_to_save(enabled);
+                    let mut config = self
+                        .download_config
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    config.ask_where = enabled;
+                }
                 self.request_repaint();
             },
             Action::SetClearOnExit(enabled) => {
@@ -2391,8 +2488,38 @@ impl AppCore {
                 self.request_repaint();
             },
             Action::CancelDownload(id) => {
-                if let Some(handle) = self.browser.borrow().downloads_active.get(&id) {
+                let legacy = self.browser.borrow().downloads_active.get(&id).cloned();
+                if let Some(handle) = legacy {
                     handle.cancel();
+                } else {
+                    let (url, pages) = {
+                        let mut browser = self.browser.borrow_mut();
+                        let url = browser
+                            .store
+                            .downloads
+                            .iter()
+                            .find(|entry| entry.id == id)
+                            .map(|entry| entry.url.clone());
+                        if let Some(entry) = browser.store.download_mut(id) {
+                            if entry.state == "active" {
+                                entry.state = "cancelled".to_owned();
+                                entry.finished = crate::timeutil::now_unix();
+                            }
+                        }
+                        browser.store.mark_downloads_dirty();
+                        let pages: Vec<Rc<Page>> = browser
+                            .tabs
+                            .iter()
+                            .filter_map(|tab| tab.webview.clone())
+                            .collect();
+                        (url, pages)
+                    };
+                    if let Some(url) = url {
+                        for page in pages {
+                            page.cancel_download(&url);
+                        }
+                    }
+                    self.request_repaint();
                 }
             },
             Action::RemoveDownload(id) => {

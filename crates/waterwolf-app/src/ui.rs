@@ -3521,6 +3521,16 @@ fn draw_settings_page(
                                             actions.push(Action::SetDownloadFolder(String::new()));
                                         }
                                     });
+                                    if settings_toggle_row(
+                                        ui,
+                                        "Спрашивать, куда сохранять",
+                                        "Показывать диалог выбора файла для каждой загрузки",
+                                        browser.settings.ask_where_to_save,
+                                    ) {
+                                        actions.push(Action::SetAskWhereToSave(
+                                            !browser.settings.ask_where_to_save,
+                                        ));
+                                    }
                                 });
                                 ui.add_space(10.0);
                                 settings_card(ui, "Производительность", |ui| {

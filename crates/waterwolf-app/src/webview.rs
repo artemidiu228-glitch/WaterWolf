@@ -6,7 +6,9 @@
 //! rendering and media.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +37,12 @@ pub type WebQueue = Arc<Mutex<Vec<WebEvent>>>;
 
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
 
+#[derive(Clone, Debug, Default)]
+pub struct DownloadConfig {
+    pub ask_where: bool,
+    pub folder: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum WebEvent {
     Title(u64, String),
@@ -50,6 +58,9 @@ pub enum WebEvent {
     Accelerator(u64, Action),
     FindResult(u64, String),
     SiteDataCleared,
+    DownloadStarted(String, String),
+    DownloadProgress(String, u64, u64),
+    DownloadCompleted(String, bool),
 }
 
 pub fn push(queue: &WebQueue, event: WebEvent, ctx: &egui::Context) {
@@ -225,6 +236,7 @@ pub struct Page {
     suspended: Cell<bool>,
     background: Cell<bool>,
     pub zoom: Cell<f64>,
+    downloads: RefCell<HashMap<String, ICoreWebView2DownloadOperation>>,
 }
 
 impl Page {
@@ -237,6 +249,8 @@ impl Page {
         queue: WebQueue,
         ctx: egui::Context,
         settings: &crate::settings::Settings,
+        environment: Option<&ICoreWebView2Environment>,
+        download_config: Arc<Mutex<DownloadConfig>>,
     ) -> std::result::Result<Rc<Self>, String> {
         let script = crate::compat::document_start_script(
             settings.volume,
@@ -246,6 +260,13 @@ impl Page {
         let ctx_title = ctx.clone();
         let q_new = queue.clone();
         let ctx_new = ctx.clone();
+        let owner_hwnd = {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            match parent.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as isize,
+                _ => 0,
+            }
+        };
         let mut builder = WebViewBuilder::new_with_web_context(web_context)
             .with_url("about:blank")
             .with_visible(false)
@@ -266,6 +287,9 @@ impl Page {
         if !settings.javascript_enabled {
             builder = builder.with_javascript_disabled();
         }
+        if let Some(environment) = environment {
+            builder = builder.with_environment(environment.clone());
+        }
         let webview = builder
             .build_as_child(parent)
             .map_err(|err| format!("WebView2: {err}"))?;
@@ -284,9 +308,10 @@ impl Page {
             suspended: Cell::new(false),
             background: Cell::new(false),
             zoom: Cell::new(1.0),
+            downloads: RefCell::new(HashMap::new()),
         });
 
-        attach_events(&page, queue, ctx);
+        attach_events(&page, queue, ctx, download_config, owner_hwnd);
         page.apply_settings(settings);
         page.apply_user_agent_override();
         if url != "about:blank" {
@@ -465,6 +490,37 @@ impl Page {
             }));
             let _ = profile2.ClearBrowsingData(kinds, &handler);
         }
+    }
+
+    pub fn fetch_favicon(&self, queue: WebQueue, ctx: egui::Context) {
+        let Ok(core15) = self.core.cast::<ICoreWebView2_15>() else {
+            return;
+        };
+        let tab_id = self.tab_id;
+        let handler = GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+            if result.is_ok() {
+                if let Some(stream) = stream {
+                    if let Some(bytes) = read_stream(&stream) {
+                        if !bytes.is_empty() {
+                            push(&queue, WebEvent::Favicon(tab_id, bytes), &ctx);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let _ = unsafe { core15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler) };
+    }
+
+    pub fn cancel_download(&self, url: &str) -> bool {
+        let operation = self.downloads.borrow().get(url).cloned();
+        if let Some(operation) = operation {
+            unsafe {
+                let _ = operation.Cancel();
+            }
+            return true;
+        }
+        false
     }
 
     pub fn debug_eval(&self, script: &str) {
@@ -717,11 +773,126 @@ impl Page {
     }
 }
 
-fn attach_events(page: &Rc<Page>, queue: WebQueue, ctx: egui::Context) {
+fn attach_events(
+    page: &Rc<Page>,
+    queue: WebQueue,
+    ctx: egui::Context,
+    download_config: Arc<Mutex<DownloadConfig>>,
+    owner_hwnd: isize,
+) {
     let tab_id = page.tab_id;
     let mut token = 0i64;
 
     unsafe {
+        if let Ok(core4) = page.core.cast::<ICoreWebView2_4>() {
+            let q = queue.clone();
+            let c = ctx.clone();
+            let weak = Rc::downgrade(page);
+            let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let operation = args.DownloadOperation()?;
+                let mut uri = PWSTR::null();
+                let _ = operation.Uri(&mut uri);
+                let url = pwstr_string(uri);
+                let mut path_ptr = PWSTR::null();
+                let _ = args.ResultFilePath(&mut path_ptr);
+                let mut path = PathBuf::from(pwstr_string(path_ptr));
+                let (ask_where, folder) = {
+                    let config = download_config
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    (config.ask_where, config.folder.clone())
+                };
+                let folder = folder.trim();
+                if !folder.is_empty() {
+                    if let Some(name) = path.file_name() {
+                        path = PathBuf::from(folder).join(name);
+                    }
+                }
+                if ask_where {
+                    let suggested = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("download");
+                    match crate::filedialog::pick_save_path_hwnd(owner_hwnd, suggested) {
+                        Some(chosen) => path = chosen,
+                        None => {
+                            let _ = args.SetCancel(true);
+                            return Ok(());
+                        },
+                    }
+                }
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let path_text = path.to_string_lossy().to_string();
+                let path_h = windows::core::HSTRING::from(path_text.as_str());
+                let _ = args.SetResultFilePath(&path_h);
+                if let Some(page) = weak.upgrade() {
+                    page.downloads
+                        .borrow_mut()
+                        .insert(url.clone(), operation.clone());
+                }
+                push(&q, WebEvent::DownloadStarted(url.clone(), path_text), &c);
+                let q_bytes = q.clone();
+                let c_bytes = c.clone();
+                let url_bytes = url.clone();
+                let mut bytes_token = 0i64;
+                let _ = operation.add_BytesReceivedChanged(
+                    &BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
+                        if let Some(operation) = operation {
+                            let mut received = 0i64;
+                            let mut total = 0i64;
+                            let _ = operation.BytesReceived(&mut received);
+                            let _ = operation.TotalBytesToReceive(&mut total);
+                            push(
+                                &q_bytes,
+                                WebEvent::DownloadProgress(
+                                    url_bytes.clone(),
+                                    received.max(0) as u64,
+                                    total.max(0) as u64,
+                                ),
+                                &c_bytes,
+                            );
+                        }
+                        Ok(())
+                    })),
+                    &mut bytes_token,
+                );
+                let q_state = q.clone();
+                let c_state = c.clone();
+                let url_state = url.clone();
+                let weak_state = weak.clone();
+                let mut state_token = 0i64;
+                let _ = operation.add_StateChanged(
+                    &StateChangedEventHandler::create(Box::new(move |operation, _| {
+                        if let Some(operation) = operation {
+                            let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                            let _ = operation.State(&mut state);
+                            if state != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                                if let Some(page) = weak_state.upgrade() {
+                                    page.downloads.borrow_mut().remove(&url_state);
+                                }
+                                push(
+                                    &q_state,
+                                    WebEvent::DownloadCompleted(
+                                        url_state.clone(),
+                                        state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+                                    ),
+                                    &c_state,
+                                );
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut state_token,
+                );
+                Ok(())
+            }));
+            let _ = core4.add_DownloadStarting(&handler, std::ptr::null_mut());
+        }
         let q = queue.clone();
         let c = ctx.clone();
         let _ = page.core.add_SourceChanged(

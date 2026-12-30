@@ -72,6 +72,9 @@ pub struct Settings {
     /// Default download folder; empty means the system Downloads folder.
     #[serde(default)]
     pub download_folder: String,
+    /// Ask where to save every download.
+    #[serde(default)]
+    pub ask_where_to_save: bool,
     /// Clear cookies and site data on the next launch after exiting.
     #[serde(default)]
     pub clear_on_exit: bool,
@@ -125,6 +128,7 @@ impl Default for Settings {
             password_save: true,
             tracking_prevention: default_tracking(),
             download_folder: String::new(),
+            ask_where_to_save: false,
             clear_on_exit: false,
             memory_budget_mb: default_memory_budget(),
         }
@@ -260,6 +264,11 @@ impl Settings {
     pub fn set_download_folder(&mut self, folder: &str) {
         let folder = folder.trim().to_owned();
         self.download_folder = folder;
+        self.save();
+    }
+
+    pub fn set_ask_where_to_save(&mut self, enabled: bool) {
+        self.ask_where_to_save = enabled;
         self.save();
     }
 

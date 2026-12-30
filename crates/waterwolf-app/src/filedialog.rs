@@ -164,8 +164,17 @@ pub fn pick_files(
 
 #[cfg(target_os = "windows")]
 pub fn pick_save_path(window: &Window, suggested_name: &str) -> Option<PathBuf> {
-    use std::ffi::c_void;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let owner_hwnd = match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as isize,
+        _ => 0,
+    };
+    pick_save_path_hwnd(owner_hwnd, suggested_name)
+}
+
+#[cfg(target_os = "windows")]
+pub fn pick_save_path_hwnd(owner_hwnd: isize, suggested_name: &str) -> Option<PathBuf> {
+    use std::ffi::c_void;
 
     #[repr(C)]
     struct OpenFileNameW {
@@ -218,10 +227,7 @@ pub fn pick_save_path(window: &Window, suggested_name: &str) -> Option<PathBuf> 
         .map(|dir| wide(&dir.to_string_lossy()));
     let mut ofn = OpenFileNameW {
         l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
-        hwnd_owner: match window.window_handle().map(|handle| handle.as_raw()) {
-            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as *mut c_void,
-            _ => std::ptr::null_mut(),
-        },
+        hwnd_owner: owner_hwnd as *mut c_void,
         h_instance: std::ptr::null_mut(),
         lpstr_filter: filter.as_ptr(),
         lpstr_custom_filter: std::ptr::null_mut(),
@@ -266,6 +272,11 @@ pub fn pick_save_path(window: &Window, suggested_name: &str) -> Option<PathBuf> 
 
 #[cfg(not(target_os = "windows"))]
 pub fn pick_save_path(_window: &Window, _suggested_name: &str) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn pick_save_path_hwnd(_owner_hwnd: isize, _suggested_name: &str) -> Option<PathBuf> {
     None
 }
 

@@ -267,6 +267,9 @@ impl App {
             core.save_session();
         }
         core.sync_downloads();
+        if std::env::var_os("WATERWOLF_DEBUG_MEMORY").is_some() {
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
         if std::env::var_os("WATERWOLF_DEBUG_MEMORY").is_some()
             && self.last_memory_log.elapsed() >= Duration::from_secs(2)
         {
