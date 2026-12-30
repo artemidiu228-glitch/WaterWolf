@@ -1,32 +1,40 @@
 # Waterwolf
 
-Личный браузер в стиле Firefox на Rust + движке Servo. Только для себя: без телеметрии, синхронизации и автообновлений.
+Личный браузер в стиле Firefox: лёгкая оболочка на Rust + egui, страницы — в WebView2 (Chromium Edge). Только для себя: без телеметрии, синхронизации и автообновлений.
 
 ![логотип](logo/waterwolf-logo.png)
 
 ## Что уже есть
 
-- Движок **Servo 0.9** (WebRender + Stylo + SpiderMonkey) — собран из исходников в `~/Downloads/wolfity/servo` с патчами из Heion (`Goddv/servo`, MPL-2.0: Media Source Extensions + GStreamer, `document.all`, перерисовка inline-SVG, `:has()`, `-webkit-box`/`line-clamp`, `background-clip: text`, CSS-счётчики, IndexedDB, Web Locks и др.) и патчами Stylo оттуда же (container queries, `-webkit-box`, page color schemes, script animations).
-- Оболочка **Waterwolf** на `egui 0.38` + `winit 0.30`:
-  - окно без системной рамки, как в Firefox: вкладки в заголовке (favicon, заголовок, закрытие, «+», средний клик закрывает, Ctrl+T/W/Tab/1–9), перетаскивание вкладок для смены порядка, правый клик по вкладке — меню (дублировать, выгрузить из памяти, закрыть, закрыть другие), Ctrl+Shift+T — вернуть закрытую вкладку, перетаскивание окна за вкладку или пустую часть шапки, двойной клик — развернуть, свои кнопки свернуть / развернуть / закрыть, изменение размера за края и углы; вертикальные вкладки слева как в Firefox (включаются в настройках или в меню-волке: панель «Вкладки» с favicon, заголовками, закрытием, перетаскиванием, правым кликом и кнопкой «+»);
-  - сессия сохраняется в `%LOCALAPPDATA%\Waterwolf\session.json`: при запуске без URL вкладки прошлого раза восстанавливаются (активная загружается сразу, остальные — выгруженными, с заголовками, и подгружаются при выборе);
-  - панель навигации: назад / вперёд / обновить-стоп / домой, омнибокс (URL или поиск DuckDuckGo, Ctrl+L, Alt+D; процент-кодировка не-ASCII в адресе показывается читаемо — `…/wiki/Заглавная_страница`), кнопка-волк с меню;
-  - стартовая страница в стиле Waterwolf: логотип, поиск, быстрые ссылки с настоящими favicon сайтов (загружаются по HTTP и кэшируются в `%LOCALAPPDATA%\Waterwolf\favicons`, пока иконки нет — цветной кружок с буквой) и еле заметные обои — картина «Одинокий волк» Альфреда Вереуш-Ковальского (public domain, `assets/wallpaper/wolves.jpg`): декодируется в фоновом потоке и рисуется под контентом с прозрачностью ~18% и плавным растворением к верху и низу;
-  - страницы: контекстное меню (вырезать / копировать / вставить / выделить всё, назад / вперёд / обновить, у ссылки — «Открыть в новой вкладке» и «Копировать ссылку»), элементы форм — выпадающий список `<select>`, диалоги `alert` / `confirm` / `prompt`, выбор файла `<input type=file>` (нативный диалог Windows, мультивыбор и фильтры `accept`), выбор цвета `<input type=color>` (встроенная палитра: 16 готовых цветов, ползунки К/З/С, HEX-превью), ввод текста в поля (включая Unicode-ввод), ссылки `target=_blank` и `window.open` по умолчанию открываются в текущей вкладке (как `browser.link.open_newwindow=1` в Firefox; отключается в настройках), Ctrl+клик и «Открыть в новой вкладке» из контекстного меню открывают новую вкладку, полноэкранный режим по запросу страницы (`requestFullscreen` — окно разворачивается на весь экран, F11 выходит); кнопка «Домой» открывает домашнюю страницу или стартовую в текущей вкладке, а не в новой;
-  - поиск по странице **Ctrl+F**: панелька с полем, счётчиком «N из M», кнопками ↑/↓/×; Enter — следующее совпадение, Shift+Enter — предыдущее, Esc — закрыть; совпадение выделяется, подсвечивается рамкой-оверлеем и прокручивается в центр экрана (в том числе внутри вложенных прокручиваемых блоков, а оверлей следует за их ручной прокруткой), панель привязана к правому краю с отступом 48 px;
-  - история и закладки: `%LOCALAPPDATA%\Waterwolf\history.json` и `bookmarks.json`; звёздочка в омнибоксе (Ctrl+D) добавляет/убирает закладку; подсказки в омнибоксе при вводе (★ закладки, часики история; ↑/↓ выбирают, Enter открывает, Esc закрывает список); встроенная «Библиотека» в духе Firefox: `waterwolf://history` (Ctrl+H), `waterwolf://downloads` (Ctrl+J) и `waterwolf://bookmarks` (Ctrl+Shift+O) — общий каркас с боковой панелью (История / Загрузки / Закладки), строкой поиска в шапке, favicon сайтов, группировкой истории по датам («Сегодня», «Вчера», «Последние 7 дней», «Последние 30 дней», месяцы), кнопкой «Очистить историю», удалением строк ×, статус-строкой «N элементов»; пункты в меню-волке; история хранится до 50 000 записей, строки кэшируются и рисуются только видимые (виртуализация), поэтому большой импортированный список не тормозит;
-  - быстрые ссылки на стартовой странице читаются из `%LOCALAPPDATA%\Waterwolf\quick_links.json` (`[{"name": "...", "url": "..."}]`, до 12 плиток; без файла — встроенный набор Wikipedia / YouTube / GitHub / Habr / Reddit / DuckDuckGo), favicon подтягиваются из кэша или догружаются в фоне;
-  - загрузки: правый клик по ссылке или картинке → «Сохранить ссылку как…» / «Сохранить изображение как…» — нативный диалог сохранения Windows, фоновая загрузка через WinHTTP с прогрессом, журнал `%LOCALAPPDATA%\Waterwolf\downloads.json`; страница `waterwolf://downloads` (Ctrl+J): прогресс-бар, «Отмена» для активных, «Открыть» / «В папке» и удаление из списка для завершённых; в Servo 0.9 нет embedder-API загрузок, поэтому качает сама оболочка;
-  - настройки `waterwolf://settings` (пункт «Настройки» в меню-волке) — плотная двухколоночная страница с карточками: поисковик по умолчанию (DuckDuckGo, Google, Bing или свой шаблон с `%s`), домашняя страница для кнопки «Домой» (пусто — стартовая), переключатели «Вкладки слева», «Ссылки в текущей вкладке» (`target=_blank` / `window.open`), «Восстанавливать сессию», громкость браузера, быстрые переходы к истории / закладкам / загрузкам и очистка истории; хранятся в `%LOCALAPPDATA%\Waterwolf\settings.json`;
-  - громкость браузера: спикер-кнопка (mute/unmute) и ползунок в панели навигации справа; значение применяется ко всем `<video>`/`<audio>` на всех вкладках через user-script (`__wwSetVolume`), поэтому громкость работает одинаково на YouTube, YouTube Shorts, TikTok и любых других сайтах, сохраняется между запусками;
-  - в движок добавлены `MouseEvent.movementX/movementY` и `PointerEvent.movementX/movementY` (считаются по дельте курсора в `document_event_handler.rs`) — без них не работали drag-слайдеры капчи TikTok и часть canvas-редакторов;
-  - в Servo включены CSS/DOM-возможности, выключенные в 0.9 по умолчанию: `:has()`, `:nth-child(… of …)`, `text-overflow`, `appearance`, `word-break: break-word`, `masking`, `overscroll-behavior`, `scrollbar-styling`/`scrollbar-gutter`, `text-wrap: balance/pretty`, `hyphens`, `text-underline-position`, `text-emphasis`, `shape-outside`, `resize`, `zoom`, `column-rule`, `subgrid`, `@scope`, style queries, `scroll-behavior`, SVG-свойства, `text-box`, `white-space-collapse: preserve-spaces`; DOM: `execCommand`, `FontFace`, IndexedDB, IntersectionObserver, Web Animations, WebGL2, StorageManager, Permissions и др.;
-  - статусная строка ссылки, индикатор загрузки, масштаб страницы (Ctrl+±/0), полный экран (F11), «О Waterwolf»;
-  - тёмная тема «сталь + ледяной синий» из логотипа, встроенные шрифты **Golos Text** (интерфейс) + **Unbounded** (надпись Waterwolf); варианты пар — в `docs/fonts-preview.html`.
-- Перенос профиля Firefox: `python tools/import-firefox.py` читает `places.sqlite`, `cookies.sqlite`, `prefs.js`, `storage/default/*/ls/data.sqlite` (Snappy-сжатые значения распаковываются), `favicons.sqlite` и `sessionstore-backups/recovery.jsonlz4` и аккуратно вливает в профиль Waterwolf: историю (17 тыс. записей переносятся за секунды), закладки, cookies (обычные, без partitioned; формат `cookie_jar.json` как у Servo), localStorage (SQLite-база на origin с UUID v5 как у Servo), быстрые ссылки из `browser.newtabpage.pinned`, поисковик из `browser.urlbar.placeholderName`, иконки сайтов в `favicons/`, открытые вкладки в сессию (сливаются с текущими). Перед записью всё копируется в `backup-firefox-<дата>/`; пароли, расширения, IndexedDB, автозаполнение и разрешения сайтов не переносятся — их нет в Waterwolf. Скрипт идемпотентен, есть `--dry-run` и `--force-session`; список публичных суффиксов для `reg_host` лежит в `tools/public_domains.txt` (MPL 2.0, publicsuffix.org).
-- Медиа: видео и звук через GStreamer 1.28.10 и Media Source Extensions (YouTube и видеосайты; отдельный pipeline на `SourceBuffer`); в релизном архиве рядом с `waterwolf.exe` лежат нужные DLL и плагины GStreamer (41 плагин + библиотеки, ~53 МБ), медиастек поднимается только при воспроизведении.
-- Скорость и память: GUI-subsystem (без мелькающего окна консоли), ленивая инициализация движка (стартовая страница рисуется без Servo, движок собирается при первом переходе на сайт), окно на экране за ~260 мс, ~58 МБ RAM на стартовой странице; релиз собирается с `lto = "thin"`, `codegen-units = 1`, `strip = true`. Трассировка фаз старта: `WATERWOLF_TIMING=1`.
-- Комфорт и экономия RAM: фоновые вкладки не выгружаются при переключении — страница остаётся как была (позиция, введённый текст, состояние); выгрузка только при превышении бюджета памяти процесса (рабочий набор больше 1024 МБ, `WATERWOLF_MEMORY_BUDGET_MB`, `0` — отключить; выгружаются самые старые фоновые вкладки, вкладка остаётся с URL/заголовком/favicon) или вручную через меню вкладки «Выгрузить из памяти»; idle-trim рабочего набора (8 с без ввода в неактивном окне / 45 с в активном), дисковый HTTP-кэш Servo в `%LOCALAPPDATA%\Waterwolf\cache`.
+- **Движок WebView2 (Chromium Edge 159)** — сайты, видео и звук, DRM, аппаратное декодирование и современный JS работают как в Edge; WebView2 Runtime уже есть в Windows 10/11. Страницы — нативные дочерние окна WebView2 под прозрачной поверхностью egui/wgpu (`present_above_child_windows`), поэтому вся оболочка, вкладки, меню и поиск рисуются поверх страницы, а сама страница получает нативный ввод Chromium.
+- **Оболочка на `egui 0.38` + `winit 0.30` + `wgpu`**:
+  - окно без системной рамки, как в Firefox: вкладки в заголовке (favicon, заголовок, закрытие, «+», средний клик закрывает, Ctrl+T/W/Tab/1–9), перетаскивание вкладок, правый клик по вкладке (дублировать, выгрузить из памяти, закрыть, закрыть другие), Ctrl+Shift+T, перетаскивание окна, двойной клик — развернуть, свои кнопки окна, изменение размера за края;
+  - **компактные вертикальные вкладки как в Firefox** (включаются в настройках или в меню-волке): узкая панель 200 px, плотные однострочные вкладки 28 px, favicon, крестик у активной/при наведении, перетаскивание, правый клик, «+» в шапке;
+  - сессия в `%LOCALAPPDATA%\Waterwolf\session.json`: при запуске без URL вкладки восстанавливаются (активная загружается сразу, остальные — выгруженными, с заголовками);
+  - панель навигации: назад / вперёд / обновить-стоп / домой, омнибокс (URL или поиск, Ctrl+L / Alt+D, читаемый вывод не-ASCII адресов), звёздочка закладки (Ctrl+D), кнопка-волк с меню, громкость (mute + ползунок);
+  - стартовая страница: логотип, поиск, быстрые ссылки с favicon сайтов (кэш в `favicons/`), обои — картина «Одинокий волк» (public domain, `assets/wallpaper/wolves.jpg`);
+  - **поиск по странице Ctrl+F**: панель со счётчиком «N из M», ↑/↓/×, Enter / Shift+Enter, Esc; совпадение выделяется и подсвечивается рамкой, прокручивается в центр (включая вложенные скроллы); в Chromium исправлен старый баг Servo с жёлтой подсветкой всей вкладки;
+  - история и закладки: `history.json`, `bookmarks.json`, подсказки в омнибоксе (★/часики, ↑/↓/Enter), «Библиотека» в духе Firefox: `waterwolf://history` (Ctrl+H), `waterwolf://downloads` (Ctrl+J), `waterwolf://bookmarks` (Ctrl+Shift+O) — группировка по датам, поиск, удаление, виртуализация больших списков;
+  - **загрузки**: нативные загрузки WebView2 отслеживаются (старт, прогресс, завершение/ошибка, отмена) и попадают в `downloads.json` и `waterwolf://downloads`; настраиваемая папка загрузок и режим «Спрашивать, куда сохранять» (диалог Windows); старые загрузки «Сохранить ссылку как…» / «Сохранить изображение как…» остались;
+  - **favicon вкладок**: `GetFavicon` после загрузки страницы (PNG) + событие `FaviconChanged`, иконки также кэшируются для стартовой;
+  - **мышь**: боковые кнопки XBUTTON1/2 — назад/вперёд (нативно в WebView2 + raw input для winit), Alt+←/→, Ctrl+±/0 (масштаб), F11 — полный экран;
+  - контекстное меню, `<select>`, `alert/confirm/prompt`, выбор файла, выбор цвета, `target=_blank` / `window.open` (по умолчанию в текущей вкладке, как `browser.link.open_newwindow=1` в Firefox; отключается), полноэкранный режим по запросу страницы (`requestFullscreen`), статусная строка ссылки;
+  - тёмная тема «сталь + ледяной синий» из логотипа, встроенные шрифты **Golos Text** + **Unbounded**.
+- **Настройки `waterwolf://settings`** (двухколоночная страница с карточками, `settings.json`):
+  - поиск: DuckDuckGo / Google / Bing / свой шаблон с `%s`; домашняя страница для кнопки «Домой»;
+  - вкладки: вертикальная панель как в Firefox, ссылки в текущей вкладке, восстановление сессии;
+  - страница: масштаб по умолчанию 50–200%, JavaScript, контекстное меню страниц, автозаполнение форм, сохранение паролей;
+  - приватность: защита от отслеживания (выкл / базовый / сбалансированный / строгий), очистка данных сайтов при выходе, кнопка «Очистить данные сайтов» (cookies, localStorage, IndexedDB, кэш, service workers);
+  - звук: общая громкость браузера;
+  - загрузки: папка загрузок, «Спрашивать, куда сохранять»;
+  - производительность: бюджет памяти 384 МБ / 512 МБ (по умолчанию) / 768 МБ / 1 ГБ / 2 ГБ / без ограничения — при превышении неактивные вкладки выгружаются из RAM и восстанавливаются при выборе;
+  - перенос из Firefox (статус + кнопка повторного импорта), данные и история, о браузере.
+- **Перенос профиля Firefox**:
+  - **cookies и localStorage теперь переносятся самим Waterwolf при первом запуске** (и по кнопке в настройках) прямо в профиль WebView2: cookies — через `ICoreWebView2CookieManager` (домены, пути, HttpOnly, Secure, SameSite, срок), localStorage — через CDP `DOMStorage.setDOMStorageItem` по каждому origin (значения Snappy распаковываются). Служебная скрытая страница обходит 192 origin за ~13–15 с, не трогая сеть (синтетический HTML через `WebResourceRequested`). Партиционированные cookies (472 шт.) и fingerprint-bound cookies вроде `_waftokenid`/`cf_clearance` пропускаются; прогресс и итог пишутся в `WebView2\waterwolf-firefox-import.json`.
+  - `python tools/import-firefox.py` переносит остальное в JSON-профиль Waterwolf: историю (до 50 000 записей), закладки, быстрые ссылки, поисковик/домашнюю страницу, иконки и вкладки сессии; cookies/localStorage скрипт больше не трогает. Скрипт сам выбирает свежий живой профиль Firefox из `%APPDATA%\Mozilla\Firefox\Profiles` (fallback — копия в `Firefox\Profiles`), есть `--dry-run`, `--force-session` и резервные копии `backup-firefox-<дата>/`.
+- **Звук и видео**: нативный Chromium-плеер (YouTube, YouTube Shorts, TikTok работают со звуком, управлением и ползунками громкости); общий ползунок громкости Waterwolf применяется к `<video>`/`<audio>` через user-script (`__wwSetVolume`).
+- **Скорость и память**: GUI-subsystem, старт окна ~0,35 с, первый кадр ~1,9 с; общий WebView2 environment на все вкладки; idle-trim рабочего набора; выгрузка неактивных вкладок по бюджету памяти. Замеры на этой машине: стартовая страница без страниц ~184 МБ, 1 вкладка ~302 МБ после trim (472 МБ до), 3 вкладки ~351 МБ после trim (522 МБ до) против **846 МБ у Firefox с теми же 3 вкладками**. Размер `waterwolf.exe` — ~19 МБ (WebView2 Runtime используется системный, GStreamer/Servo DLL больше не нужны).
+- Отладочные переменные: `WATERWOLF_TIMING=1` (фазы старта), `WATERWOLF_DEBUG_WEB=1` (события WebView2/размещение), `WATERWOLF_DEBUG_JS=1` (консоль страниц), `WATERWOLF_FPS_LOG=1` (fps/видео раз в секунду), `WATERWOLF_DEBUG_MEMORY=1` (память процесса и WebView2), `WATERWOLF_MEMORY_BUDGET_MB=N` (переопределить бюджет), `WATERWOLF_AUTOCLOSE_MS=N` (автозакрытие для тестов), `WATERWOLF_FIREFOX_PROFILE=PATH` (явный профиль Firefox для импорта).
 
 ## Сборка и запуск
 
@@ -37,22 +45,17 @@ cargo build --release
 & ..\..\Downloads\wolfity\servo\target\release\waterwolf.exe
 # или сразу с сайтом:
 & ..\..\Downloads\wolfity\servo\target\release\waterwolf.exe https://en.wikipedia.org/wiki/Wolf
-# открыть сразу на втором мониторе (и развёрнутым):
+# открыть на втором мониторе (и развёрнутым):
 & ..\..\Downloads\wolfity\servo\target\release\waterwolf.exe --monitor 2 --maximized
 ```
 
-Аргументы командной строки: `--monitor N` (1 — основной монитор, 2 — второй и т. д.; окно открывается по центру выбранного экрана, минуя основной), `--maximized` (развернуть), остальные аргументы — URL, каждый открывается в своей вкладке.
-
-Быстрые итерации по интерфейсу: `cargo build --profile fast -p waterwolf-app` — профиль `fast` без LTO и с параллельным кодогеном (первая сборка компилирует зависимости один раз, дальше мелкие правки собираются около минуты). Релизные сборки — `cargo build --release` с thin LTO.
-
-Для тестовых скриптов: `tools/hidden.sh '<команда>'` запускает команду без мелькающего окна консоли, `tools/launch-waterwolf.ps1 -Monitor 2` — запуск браузера сразу на втором экране. Отладка страниц: `WATERWOLF_DEBUG_JS=1` печатает сообщения консоли и ошибки JS в stderr (`js [Error] …`), `WATERWOLF_DEBUG_KEYS=1` — входящие клавиши, `WATERWOLF_FPS_LOG=1` (вместе с `WATERWOLF_DEBUG_JS=1`) добавляет в консоль строки `ww-fps fps=… videos=… playing=…` раз в секунду. `tools/send-input.ps1` и `tools/focus-window.ps1` (синтетические клавиатура/мышь) отключены без переменной `WATERWOLF_ALLOW_SYNTHETIC_INPUT=1` и запускаются только с явного согласия владельца машины.
+Аргументы: `--monitor N` (1 — основной монитор, 2 — второй и т. д.), `--maximized`, остальные аргументы — URL (каждый в своей вкладке).
 
 Нюансы окружения:
 
-- `.cargo/config.toml` направляет `target-dir` в `~/Downloads/wolfity/servo/target`, поэтому `waterwolf.exe` появляется рядом с `servoshell.exe` и уже готовыми DLL (ANGLE `libEGL/libGLESv2`, VC runtime).
-- `rust-toolchain.toml` фиксирует `1.99.1-x86_64-pc-windows-msvc` — тот же тулчейн, которым собран Servo.
-- Движок подключён как path-зависимость на локальный клон Servo (`../../Downloads/wolfity/servo/components/servo`) с фичами `media-source` (GStreamer + MSE), `default_web_features`, `multiprocess`, `js_jit` и др.; Stylo подключён через `[patch]` на локальный патченый клон (`../../Downloads/wolfity/stylo`). Для сборки нужен GStreamer SDK 1.28.10: `PATH` с `gst\bin`, `PKG_CONFIG_PATH=gst\lib\pkgconfig`.
-- Профиль (кэш, storage) лежит в `%LOCALAPPDATA%\Waterwolf`.
+- `.cargo/config.toml` направляет `target-dir` в `~/Downloads/wolfity/servo/target`, поэтому `waterwolf.exe` появляется там; для работы нужен установленный **WebView2 Runtime** (в Windows 11 и обновлённой Windows 10 он уже есть). Рядом с exe больше не нужны DLL Servo/GStreamer.
+- Профиль (настройки, история, закладки, сессия, favicons, `WebView2\EBWebView`) лежит в `%LOCALAPPDATA%\Waterwolf`.
+- Импорт Firefox при первом запуске занимает ~13–15 с в фоне (cookies доступны сразу, localStorage дописывается по origin); повторно — кнопкой в настройках.
 
 ## Структура
 
@@ -60,44 +63,37 @@ cargo build --release
 Cargo.toml                     воркспейс
 crates/waterwolf-app/            приложение (бинарь waterwolf)
   src/main.rs                  точка входа
-  src/app.rs                   winit-цикл, маршрутизация ввода chrome ↔ WebView, шорткаты
-  src/engine.rs                Servo, вкладки, WebView-делегаты, действия браузера
-  src/ui.rs                    Firefox-подобный chrome на egui (вкладки, омнибокс, стартовая)
+  src/app.rs                   eframe-цикл, окно, ввод, шорткаты, clear-on-exit
+  src/engine.rs                вкладки, WebView2-страницы, действия, сессия, память, импорт Firefox
+  src/webview.rs               WebView2: создание страниц, события, размещение под egui, CDP, cookies, загрузки, favicon
+  src/ui.rs                    Firefox-подобный chrome на egui (вкладки, омнибокс, стартовая, библиотека, настройки)
   src/theme.rs                 палитра и шрифты Waterwolf
   src/assets.rs                встроенный логотип (logo/png/*.png)
-  src/input.rs                 курсоры winit ↔ Servo
-  src/keyutils.rs              трансляция клавиш (адаптировано из servoshell, MPL-2.0)
-  src/controls.rs              элементы форм страницы: <select>, alert/confirm/prompt, контекстное меню
-  src/compat.rs                user scripts совместимости (заглушка Web Animations для React-сайтов вроде GitHub) и поиск по странице (__wwFind)
-  src/favicons.rs              быстрые ссылки, загрузка/кэш favicon и обои стартовой страницы
-  src/store.rs                 история, закладки и журнал загрузок (JSON в профиле), подсказки для омнибокса
-  src/settings.rs              настройки (поисковик, домашняя страница) в settings.json
-  src/download.rs              фоновые загрузки ссылок/картинок (WinHTTP) с прогрессом и отменой
-  src/timeutil.rs              локальное время и форматирование дат/размеров для страниц истории и загрузок
-  src/filedialog.rs            нативные диалоги Windows: выбор файла (GetOpenFileNameW), сохранение (GetSaveFileNameW), открытие/показ в папке
-benchmarks/                    замеры Firefox и Servo
-tools/                         скрипты замеров/скриншотов/перемещения окна, import-firefox.py и public_domains.txt
+  src/compat.rs                user scripts: громкость, target=_blank, поиск по странице, FPS-лог
+  src/firefox_import.rs        импорт cookies/localStorage из Firefox в WebView2
+  src/favicons.rs              быстрые ссылки, кэш favicon и обои стартовой страницы
+  src/store.rs                 история, закладки и журнал загрузок (JSON в профиле), подсказки омнибокса
+  src/settings.rs              настройки в settings.json
+  src/download.rs              фоновая загрузка ссылок/картинок (WinHTTP) с прогрессом и отменой
+  src/timeutil.rs              локальное время и форматирование дат/размеров
+  src/filedialog.rs            нативные диалоги Windows: выбор файла, сохранение, открытие/показ в папке
+  src/controls.rs              заглушка (нативные элементы форм теперь у Chromium)
+benchmarks/                    замеры Firefox и Waterwolf
+tools/                         скрипты замеров/скриншотов/ввода, import-firefox.py
 logo/                          логотип и иконки
-assets/wallpaper/              обои стартовой страницы (картина, public domain) + CREDITS.md
-PLAN.md                        план развития
+assets/wallpaper/              обои стартовой страницы (public domain) + CREDITS.md
+QUEUE.md                       очередь задач и статусы
+PLAN.md                        план развития (история + обновление 0.6.0)
 ```
 
 ## Контрибьюторы
 
 - **artemidiu228-glitch** — автор проекта: идея, тестирование, обратная связь.
-- **DeepSeek** — ИИ-ассистент: код оболочки (chrome на egui, вкладки и сессия, поиск по странице, история и закладки, настройки, совместимость с сайтами), сборка и тесты.
-- **Heion** ([Goddv/Heion](https://github.com/Goddv/Heion), MPL-2.0) — открытый браузер на Servo: из него взяты патчи движка (MSE/GStreamer, `document.all`, inline-SVG, `:has()`, `-webkit-box`/`line-clamp`, `background-clip: text`, счётчики, IndexedDB и др.), патчи Stylo и патч GStreamer MSE для Windows.
+- **DeepSeek** — ИИ-ассистент: код оболочки и интеграции WebView2, импорт Firefox, настройки, сборка и тесты.
 
-## Дальше (этап 1)
+## Дальше
 
-- [x] выгрузка фоновых вкладок (главный рычаг по RAM при 10+ вкладках), перетаскивание вкладок, меню вкладки, Ctrl+Shift+T, восстановление сессии при запуске;
-- [x] поиск по странице (Ctrl+F), история и закладки с подсказками в омнибоксе, «Библиотека» в стиле Firefox (`waterwolf://history`, `waterwolf://downloads`, `waterwolf://bookmarks`) и загрузки ссылок/изображений со страницей загрузок и журналом `downloads.json`;
-- [x] настройки: страница `waterwolf://settings` — поисковик (DuckDuckGo / Google / Bing / свой шаблон) и домашняя страница; тема — пока только тёмная;
-- [x] контекстное меню страницы, диалоги (`<select>`, alert/confirm/prompt), выбор файла (`<input type=file>`), выбор цвета (`<input type=color>`), полноэкранный режим по запросу страницы; HTTP-авторизация и тултипы — пока нет;
-- [x] LTO-сборка (`lto = "thin"`, `codegen-units = 1`, `strip = true` в `[profile.release]`);
-- [x] сборка с GStreamer 1.28.10 и MSE (видео/аудио, YouTube): `media-source`, патч GStreamer MSE от Heion (`gstmse`/`gstplay`), плагины и DLL рядом с exe; замеры против Firefox — ещё впереди;
-- [x] перенос профиля Firefox (`tools/import-firefox.py`): история, закладки, cookies, localStorage, быстрые ссылки, иконки и открытые вкладки; патч Servo `movementX/movementY` для drag-капчи.
-
-Проверено на патченом движке (2026-12-29): YouTube открывается и играет видео через MSE + GStreamer (кадры меняются, страница рендерится как в обычном браузере); результаты Google отображаются нормально (вёрстка на `@container`-запросах работает); TikTok открывает ленту; история показывает favicon сайтов. Скриншоты: `shots/waterwolf-youtube.png`, `shots/waterwolf-google.png`, `shots/waterwolf-tiktok.png`.
-
-Известные ограничения движка: нет DRM (Widevine/Netflix и подобные), кодеки — те, что есть в плагинах GStreamer (VP9/AV1/Opus/Theora/Vorbis/FFmpeg-плагин `gstlibav`); HTTP-авторизация и тултипы пока не сделаны; только тёмная тема.
+- [ ] UI добавления/редактирования/удаления быстрых ссылок на стартовой (отложено по просьбе пользователя).
+- [ ] Светлая тема и тонкая настройка шрифтов/языков страниц.
+- [ ] Расширенное управление историей (срок хранения, очистка при выходе) и паролями.
+- [ ] Публикация обновлений и автообновление не планируются (личный браузер).

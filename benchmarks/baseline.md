@@ -163,3 +163,27 @@ Commit (виртуальная память) не меняется — Windows �
 - **Google**: `https://www.google.com/search?q=waterwolf+browser+test` — выдача отрисовалась нормально (вкладки «Все/Покупки/Видео…», AI-обзор, результаты, правая панель), 442 МБ; `shots/waterwolf-google.png`;
 - **TikTok**: `https://www.tiktok.com/` → редирект на `/explore`, лента с превью, сайдбар, окно входа с «Пропустить» — всё на месте, 852 МБ вместе с предыдущими вкладками; `shots/waterwolf-tiktok.png`;
 - **регрессия**: `statetest.html` — ввод текста в поле работает, Ctrl+F подсвечивает «test» и показывает «1/1», плашка ровная; `waterwolf://history` открывается и показывает favicon сайтов (YouTube, Google); стартовая страница — 78,5 МБ; ярлык на рабочем столе ведёт на `target\release\waterwolf.exe` (обновлён в 23:15, DLL синхронизированы).
+
+
+---
+
+## WebView2 (0.6.0), 30.12.2026
+
+Машина: DESKTOP-4NI8DLR, Windows x86_64, WebView2 Runtime / Edge 159.0.4402.78. Замеры `GetProcessMemoryInfo` по дереву процессов (оболочка + все процессы WebView2), после idle-trim, если не указано иное.
+
+| Сценарий | Waterwolf 0.6.0 | Firefox 159 (та же машина) |
+| --- | --- | --- |
+| Стартовая страница (0 страниц WebView2) | ~184 МБ | — |
+| 1 вкладка (example.com) | ~302 МБ после trim (472 МБ до trim) | — |
+| 3 вкладки (example.com, httpbin.org/html, httpbin.org/robots.txt) | ~351 МБ после trim (522 МБ до trim) | **846 МБ** (11 процессов) |
+| Размер дистрибутива | `waterwolf.exe` ~19,4 МБ + системный WebView2 Runtime | — |
+| Старт окна / первый кадр | ~0,35 с / ~1,9 с (`WATERWOLF_TIMING=1`) | — |
+
+Проверено в 0.6.0:
+- Импорт Firefox: cookies 1410/1886 (472 партиционированных, 4 fingerprint-bound пропущены), localStorage 192 origin / 2506 ключей, ~13,5 с; Roblox: 16 cookies, 49 ключей localStorage, `RBXASBlob` 6962 Б; Google/YouTube/TikTok cookies на месте; TikTok грузится и играет после пропуска `_waftokenid`.
+- Медиа: YouTube `videos=1 playing=1 muted=0 v0vol=0.35`; YouTube Shorts — играет; TikTok `videos=2 playing=1`; локальное аудио — `playing`, `vol=0.35`, `paused=false`.
+- Загрузки: локальный `test.zip` (307 314 Б) сохранён в заданную папку, `downloads.json` — `state: "done"`, `total/received: 307314`.
+- Favicon: `GetFavicon` вернул PNG 425 Б для тестовой страницы, событие `Favicon` дошло до вкладки.
+- Настройки: `default_zoom=1.25` → `devicePixelRatio=1.25`; `javascript_enabled=false` → inline-скрипт страницы не выполнился (`probe: none`); clear-on-exit → маркер удалил `EBWebView` при следующем старте; `download_folder` применён.
+- Сессия: 2 вкладки сохранены, после перезапуска активная загружена, вторая восстановлена выгруженной; `target=_blank` при `open_new_in_current=true` открылся в текущей вкладке; Ctrl+D добавил закладку в `bookmarks.json`.
+- Вертикальные вкладки: компактная панель 200 px, строки 28 px (скриншот `shot-settings` / `shot-zoom` в `~/.capy/work`, не коммитятся).
