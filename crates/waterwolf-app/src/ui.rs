@@ -14,6 +14,32 @@ use crate::engine::{Action, AppCore, Browser, Favicon, Tab, display_url};
 use crate::favicons::QuickLink;
 use crate::theme;
 
+
+fn engine_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "WKWebView (WebKit)"
+    } else {
+        "WebView2 (Chromium)"
+    }
+}
+
+fn profile_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "~/Library/Application Support/Waterwolf"
+    } else {
+        "%LOCALAPPDATA%\\Waterwolf"
+    }
+}
+
+fn vault_encryption_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macOS Keychain + AES-256-GCM"
+    } else {
+        "Windows DPAPI"
+    }
+}
+
+
 const OMNIBOX_ID: &str = "waterwolf-omnibox";
 const START_SEARCH_ID: &str = "waterwolf-start-search";
 const FIND_INPUT_ID: &str = "waterwolf-find-input";
@@ -1698,7 +1724,7 @@ fn draw_start_page(
     painter.text(
         pos2(center_x, rect.bottom() - 22.0),
         Align2::CENTER_CENTER,
-        &format!("Waterwolf {} · движок WebView2 (Chromium) · Rust", crate::VERSION),
+        &format!("Waterwolf {} · движок {} · Rust", crate::VERSION, engine_name()),
         theme::font(11.5),
         theme::text_faint(),
     );
@@ -1952,7 +1978,7 @@ fn draw_about(ctx: &egui::Context, browser: &Browser, actions: &mut Vec<Action>)
                 );
                 ui.add_space(8.0);
                 ui.label(
-                    egui::RichText::new("Движок: WebView2 (Chromium, Microsoft Edge)")
+                    egui::RichText::new(format!("Движок: {}", if cfg!(target_os = "macos") { "WKWebView (WebKit)" } else { "WebView2 (Chromium, Microsoft Edge)" }))
                         .size(12.0)
                         .color(theme::text_muted()),
                 );
@@ -4125,7 +4151,7 @@ fn draw_settings_page(
                                     if settings_toggle_row(
                                         ui,
                                         "Менеджер паролей",
-                                        "Зашифрованное хранилище passwords.dat (Windows DPAPI), автозаполнение и сохранение входов",
+                                        &format!("Зашифрованное хранилище passwords.dat ({}), автозаполнение и сохранение входов", vault_encryption_name()),
                                         browser.settings.password_manager_enabled,
                                     ) {
                                         actions.push(Action::SetPasswordManagerEnabled(
@@ -4143,7 +4169,7 @@ fn draw_settings_page(
                                     }
                                     ui.label(
                                         egui::RichText::new(
-                                            "Пароли привязаны к учётной записи Windows и не читаются на другом ПК. В приватных вкладках не сохраняются.",
+                                            "Пароли шифруются средствами системы (Windows DPAPI / macOS Keychain + AES-256-GCM). В приватных вкладках не сохраняются.",
                                         )
                                         .font(theme::font(10.5))
                                         .color(theme::text_faint()),
@@ -4154,7 +4180,7 @@ fn draw_settings_page(
                                     if settings_toggle_row(
                                         ui,
                                         "Загружать пользовательские скрипты",
-                                        "Файлы .user.js / .js из %LOCALAPPDATA%\\Waterwolf\\userscripts с @match и @run-at",
+                                        &format!("Файлы .user.js / .js из {}\\userscripts с @match и @run-at", profile_hint()),
                                         browser.settings.user_scripts_enabled,
                                     ) {
                                         actions.push(Action::SetUserScriptsEnabled(
@@ -4425,15 +4451,16 @@ fn draw_settings_page(
                                 settings_card(ui, "О браузере", |ui| {
                                     ui.label(
                                         egui::RichText::new(format!(
-                                            "Waterwolf {} · движок WebView2 (Chromium)",
-                                            crate::VERSION
+                                            "Waterwolf {} · движок {}",
+                                            crate::VERSION,
+                                            engine_name()
                                         ))
                                         .font(theme::font(12.5))
                                         .color(theme::text_muted()),
                                     );
                                     ui.label(
                                         egui::RichText::new(
-                                            "Оболочка на Rust + egui. Профиль: %LOCALAPPDATA%\\Waterwolf",
+                                            format!("Оболочка на Rust + egui. Профиль: {}", profile_hint()),
                                         )
                                         .font(theme::font(11.0))
                                         .color(theme::text_faint()),
@@ -4563,7 +4590,7 @@ fn draw_passwords_page(ui: &mut Ui, browser: &mut Browser, actions: &mut Vec<Act
                         );
                         ui.label(
                             egui::RichText::new(
-                                "Хранилище passwords.dat зашифровано Windows DPAPI и привязано к учётной записи Windows. При включённом менеджере пароли автоматически подставляются в формы входа и сохраняются при отправке формы; в приватных вкладках не сохраняются.",
+                                format!("Хранилище passwords.dat зашифровано ({}). При включённом менеджере пароли автоматически подставляются в формы входа и сохраняются при отправке формы; в приватных вкладках не сохраняются.", vault_encryption_name()),
                             )
                             .font(theme::font(11.5))
                             .color(theme::text_muted()),

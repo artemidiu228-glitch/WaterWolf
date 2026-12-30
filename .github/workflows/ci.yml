@@ -24,3 +24,25 @@ jobs:
           path: |
             target/release/waterwolf.exe
           if-no-files-found: error
+
+  macos:
+    runs-on: macos-14
+    env:
+      CARGO_TARGET_DIR: target
+      WATERWOLF_UNIVERSAL: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cargo test --workspace
+      - name: Build Waterwolf.app (universal)
+        run: ./tools/build-macos.sh
+      - name: Upload macOS app
+        uses: actions/upload-artifact@v4
+        with:
+          name: waterwolf-macos-universal
+          path: dist/Waterwolf-*-macos-*.zip
+          if-no-files-found: error

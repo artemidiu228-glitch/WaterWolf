@@ -126,7 +126,57 @@ pub fn local_from_unix(unix: u64) -> LocalTime {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn local_from_unix(unix: u64) -> LocalTime {
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: std::ffi::c_long,
+        tm_zone: *const std::ffi::c_char,
+    }
+    unsafe extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let time = unix as i64;
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 1,
+        tm_mon: 0,
+        tm_year: 70,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    let ok = unsafe { !localtime_r(&time, &mut tm).is_null() };
+    if !ok {
+        return LocalTime::default();
+    }
+    let year = tm.tm_year + 1900;
+    let month = (tm.tm_mon + 1) as u32;
+    let day = tm.tm_mday as u32;
+    LocalTime {
+        year,
+        month,
+        day,
+        hour: tm.tm_hour as u32,
+        minute: tm.tm_min as u32,
+        days: days_from_civil(year, month as i32, day as i32),
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn local_from_unix(unix: u64) -> LocalTime {
     let days = (unix / 86_400) as i64;
     let secs = (unix % 86_400) as u32;

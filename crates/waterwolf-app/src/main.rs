@@ -11,6 +11,7 @@ mod controls;
 mod download;
 mod engine;
 mod favicons;
+#[cfg(windows)]
 mod firefox_import;
 mod net;
 mod passwords;
@@ -22,6 +23,10 @@ mod timeutil;
 mod ui;
 mod updater;
 mod userscripts;
+#[cfg(target_os = "windows")]
+mod webview;
+#[cfg(target_os = "macos")]
+#[path = "webview_macos.rs"]
 mod webview;
 
 use std::process::ExitCode;

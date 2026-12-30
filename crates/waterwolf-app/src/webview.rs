@@ -35,6 +35,7 @@ use wry::{WebViewBuilder, WebViewBuilderExtWindows as _, WebViewExtWindows as _}
 use crate::engine::Action;
 
 pub type WebQueue = Arc<Mutex<Vec<WebEvent>>>;
+pub type Environment = ICoreWebView2Environment;
 
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0";
 
@@ -263,8 +264,9 @@ impl Page {
         queue: WebQueue,
         ctx: egui::Context,
         settings: &crate::settings::Settings,
-        environment: Option<&ICoreWebView2Environment>,
+        environment: Option<&Environment>,
         download_config: Arc<Mutex<DownloadConfig>>,
+        _private: bool,
     ) -> std::result::Result<Rc<Self>, String> {
         let script = crate::compat::document_start_script(settings);
         let q_title = queue.clone();

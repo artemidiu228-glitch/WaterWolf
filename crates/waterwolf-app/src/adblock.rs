@@ -14,6 +14,7 @@ const BLOCKED_DOMAINS: &str = include_str!("adblock_domains.txt");
 
 static BLOCKED_TOTAL: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn record_blocked() {
     BLOCKED_TOTAL.fetch_add(1, Ordering::Relaxed);
 }
@@ -24,6 +25,7 @@ pub fn blocked_total() -> usize {
 
 /// First-party endpoints that serve ads or tracking pixels on large sites
 /// whose main domains must stay reachable.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const FIRST_PARTY_PATH_BLOCKS: &[(&str, &[&str])] = &[
     (
         "youtube.com",
@@ -234,6 +236,7 @@ pub fn custom_rule_counts() -> (usize, usize, usize) {
         .unwrap_or((0, 0, 0))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn host_matches(host: &str, domain: &str) -> bool {
     host == domain
         || (host.len() > domain.len()
@@ -241,6 +244,7 @@ fn host_matches(host: &str, domain: &str) -> bool {
             && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn is_blocked_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if host.is_empty() {
@@ -274,6 +278,7 @@ pub fn is_blocked_host(host: &str) -> bool {
     false
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn is_blocked_url(uri: &str) -> bool {
     let Ok(url) = url::Url::parse(uri) else {
         return false;

@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+#[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -433,6 +434,7 @@ pub struct AppCore {
     pub scale_factor: Cell<f32>,
     pub egui_ctx: egui::Context,
     window: RefCell<Option<Arc<winit::window::Window>>>,
+    #[cfg(target_os = "windows")]
     parent_hwnd: Cell<isize>,
     fullscreen: Cell<bool>,
     fullscreen_restore_maximized: Cell<bool>,
@@ -440,13 +442,15 @@ pub struct AppCore {
     web_context: RefCell<wry::WebContext>,
     web_queue: WebQueue,
     focus_target: Cell<Option<u64>>,
+    #[cfg(target_os = "windows")]
     import_worker: RefCell<Option<ImportWorker>>,
     clear_worker: RefCell<Option<(Rc<Page>, Instant)>>,
-    web_environment: RefCell<Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>>,
+    web_environment: RefCell<Option<crate::webview::Environment>>,
     private_context: RefCell<Option<wry::WebContext>>,
     download_config: Arc<Mutex<crate::webview::DownloadConfig>>,
 }
 
+#[cfg(target_os = "windows")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ImportPhase {
     Idle,
@@ -455,6 +459,7 @@ enum ImportPhase {
     Done,
 }
 
+#[cfg(target_os = "windows")]
 struct ImportWorker {
     page: Rc<Page>,
     origins: Vec<(String, Vec<crate::firefox_import::LsEntry>)>,
@@ -470,6 +475,7 @@ struct ImportWorker {
 impl AppCore {
     pub fn new(egui_ctx: egui::Context) -> Rc<Self> {
         crate::adblock::reload_rules();
+        #[cfg(target_os = "windows")]
         let _ = std::fs::remove_dir_all(profile_dir().join("WebView2-Private"));
         let mut browser = Browser::new(egui_ctx.clone());
         let retention = browser.settings.history_retention_days;
@@ -480,13 +486,18 @@ impl AppCore {
             ask_where: browser.settings.ask_where_to_save,
             folder: browser.settings.download_folder.clone(),
         }));
-        let data_dir = profile_dir().join("WebView2");
+        let data_dir = profile_dir().join(if cfg!(target_os = "windows") {
+            "WebView2"
+        } else {
+            "WebKit"
+        });
         let clear_marker = data_dir.join("clear-on-exit.pending");
         if clear_marker.is_file() {
             let _ = std::fs::remove_file(&clear_marker);
+            #[cfg(target_os = "windows")]
             let _ = std::fs::remove_dir_all(data_dir.join("EBWebView"));
             if std::env::var_os("WATERWOLF_DEBUG_WEB").is_some() {
-                eprintln!("[profile] cleared WebView2 data (clear on exit)");
+                eprintln!("[profile] cleared WebView data (clear on exit)");
             }
         }
         Rc::new(Self {
@@ -494,6 +505,7 @@ impl AppCore {
             scale_factor: Cell::new(1.0),
             egui_ctx,
             window: RefCell::new(None),
+            #[cfg(target_os = "windows")]
             parent_hwnd: Cell::new(0),
             fullscreen: Cell::new(false),
             fullscreen_restore_maximized: Cell::new(false),
@@ -501,6 +513,7 @@ impl AppCore {
             web_context: RefCell::new(wry::WebContext::new(Some(data_dir))),
             web_queue: Arc::new(Mutex::new(Vec::new())),
             focus_target: Cell::new(None),
+            #[cfg(target_os = "windows")]
             import_worker: RefCell::new(None),
             clear_worker: RefCell::new(None),
             web_environment: RefCell::new(None),
@@ -510,10 +523,13 @@ impl AppCore {
     }
 
     pub fn set_window(&self, window: Arc<winit::window::Window>) {
-        use raw_window_handle::HasWindowHandle;
-        if let Ok(handle) = window.window_handle() {
-            if let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw() {
-                self.parent_hwnd.set(win32.hwnd.get() as isize);
+        #[cfg(target_os = "windows")]
+        {
+            use raw_window_handle::HasWindowHandle;
+            if let Ok(handle) = window.window_handle() {
+                if let raw_window_handle::RawWindowHandle::Win32(win32) = handle.as_raw() {
+                    self.parent_hwnd.set(win32.hwnd.get() as isize);
+                }
             }
         }
         self.scale_factor.set(window.scale_factor() as f32);
@@ -544,18 +560,33 @@ impl AppCore {
         self.egui_ctx.request_repaint();
     }
 
+    #[cfg(target_os = "windows")]
     pub fn parent_hwnd(&self) -> isize {
         self.parent_hwnd.get()
     }
 
     pub fn focus_chrome(&self) {
-        let hwnd = self.parent_hwnd.get();
-        if hwnd != 0 {
-            #[cfg(target_os = "windows")]
-            unsafe {
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(
-                    windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void),
-                ));
+        #[cfg(target_os = "windows")]
+        {
+            let hwnd = self.parent_hwnd.get();
+            if hwnd != 0 {
+                unsafe {
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(
+                        windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void),
+                    ));
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(page) = self
+                .browser
+                .borrow()
+                .active_tab()
+                .and_then(|tab| tab.webview.as_ref())
+                .cloned()
+            {
+                page.focus_parent();
             }
         }
         self.focus_target.set(None);
@@ -663,6 +694,7 @@ impl AppCore {
                     return;
                 }
                 if tab_id == u64::MAX {
+                    #[cfg(target_os = "windows")]
                     self.import_origin_loaded();
                     self.request_repaint();
                     return;
@@ -890,6 +922,46 @@ impl AppCore {
                 let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
                     return;
                 };
+                if value.get("ww").and_then(|v| v.as_str()) == Some("shortcut") {
+                    let action = match value.get("action").and_then(|v| v.as_str()) {
+                        Some("new-tab") => Some(Action::NewTab),
+                        Some("new-private") => Some(Action::NewPrivateTab),
+                        Some("close-tab") => Some(Action::CloseActiveTab),
+                        Some("restore-tab") => Some(Action::RestoreClosedTab),
+                        Some("reload") => Some(Action::Reload),
+                        Some("find") => Some(Action::FindOpen),
+                        Some("focus-address") => Some(Action::FocusAddressBar),
+                        Some("print") => Some(Action::PrintPage),
+                        Some("screenshot") => Some(Action::ScreenshotPage),
+                        Some("devtools") => Some(Action::OpenDevTools),
+                        Some("bookmark") => Some(Action::ToggleBookmark),
+                        Some("history") => Some(Action::OpenHistory),
+                        Some("downloads") => Some(Action::OpenDownloads),
+                        Some("bookmarks") => Some(Action::OpenBookmarks),
+                        Some("quit") => Some(Action::Quit),
+                        Some("back") => Some(Action::Back),
+                        Some("forward") => Some(Action::Forward),
+                        Some("next-tab") => Some(Action::NextTab),
+                        Some("prev-tab") => Some(Action::PrevTab),
+                        Some("zoom-in") => Some(Action::ZoomIn),
+                        Some("zoom-out") => Some(Action::ZoomOut),
+                        Some("zoom-reset") => Some(Action::ZoomReset),
+                        Some("activate-1") => Some(Action::ActivateTabIndex(0)),
+                        Some("activate-2") => Some(Action::ActivateTabIndex(1)),
+                        Some("activate-3") => Some(Action::ActivateTabIndex(2)),
+                        Some("activate-4") => Some(Action::ActivateTabIndex(3)),
+                        Some("activate-5") => Some(Action::ActivateTabIndex(4)),
+                        Some("activate-6") => Some(Action::ActivateTabIndex(5)),
+                        Some("activate-7") => Some(Action::ActivateTabIndex(6)),
+                        Some("activate-8") => Some(Action::ActivateTabIndex(7)),
+                        Some("activate-9") => Some(Action::ActivateTabIndex(usize::MAX)),
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        self.perform(action);
+                    }
+                    return;
+                }
                 if value.get("ww").and_then(|v| v.as_str()) != Some("login") {
                     return;
                 }
@@ -981,7 +1053,7 @@ impl AppCore {
     /// Place WebView2 pages after an egui pass: only the active tab is visible,
     /// its window region excludes interactive egui overlays.
     pub fn place_pages(&self, ctx: &egui::Context, outputs: &[egui::EmbeddedViewOutput]) {
-        let (active_id, pages, block_input) = {
+        let (active_id, pages, block_input, overlay_open) = {
             let browser = self.browser.borrow();
             let active_id = browser
                 .active_tab()
@@ -993,7 +1065,13 @@ impl AppCore {
                 .filter_map(|tab| tab.webview.as_ref().map(|page| (tab.id, page.clone())))
                 .collect();
             let block_input = browser.menu_open || browser.tab_menu.is_some() || browser.about_open;
-            (active_id, pages, block_input)
+            let overlay_open = cfg!(target_os = "macos")
+                && (browser.menu_open
+                    || browser.tab_menu.is_some()
+                    || browser.about_open
+                    || browser.find_open
+                    || browser.quick_links_editor.is_some());
+            (active_id, pages, block_input, overlay_open)
         };
         if std::env::var_os("WATERWOLF_DEBUG_WEB").is_some() {
             for view in outputs {
@@ -1004,7 +1082,7 @@ impl AppCore {
             }
         }
         for (tab_id, page) in pages {
-            if Some(tab_id) == active_id {
+            if Some(tab_id) == active_id && !overlay_open {
                 let view_id = page_view_id(tab_id);
                 let output = outputs.iter().find(|view| view.id == view_id);
                 page.place(ctx, output, block_input);
@@ -1016,10 +1094,30 @@ impl AppCore {
 
     // ── Firefox import ────────────────────────────────────────────────────
 
+    #[cfg(not(target_os = "windows"))]
+    pub fn import_active(&self) -> bool {
+        false
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn maybe_import_firefox(self: &Rc<Self>) {}
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn start_firefox_import(self: &Rc<Self>) {
+        self.browser.borrow_mut().import_status =
+            "Импорт cookies/localStorage из Firefox пока доступен только в Windows-версии".to_owned();
+        self.request_repaint();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn finish_firefox_import(&self) {}
+
+    #[cfg(target_os = "windows")]
     pub fn import_active(&self) -> bool {
         self.import_worker.borrow().is_some()
     }
 
+    #[cfg(target_os = "windows")]
     pub fn maybe_import_firefox(self: &Rc<Self>) {
         if self.import_worker.borrow().is_some() || crate::firefox_import::marker_exists() {
             return;
@@ -1027,6 +1125,7 @@ impl AppCore {
         self.start_firefox_import();
     }
 
+    #[cfg(target_os = "windows")]
     pub fn start_firefox_import(self: &Rc<Self>) {
         if self.import_worker.borrow().is_some() {
             return;
@@ -1051,6 +1150,7 @@ impl AppCore {
                 &settings_snapshot,
                 None,
                 self.download_config.clone(),
+                false,
             )
         };
         let page = match page {
@@ -1126,6 +1226,7 @@ impl AppCore {
         self.request_repaint();
     }
 
+    #[cfg(target_os = "windows")]
     fn start_import_origin(worker: &mut ImportWorker) {
         let origin = worker.origins[worker.current].0.clone();
         worker.phase = ImportPhase::Loading;
@@ -1133,6 +1234,7 @@ impl AppCore {
         worker.page.load(&format!("{origin}/"));
     }
 
+    #[cfg(target_os = "windows")]
     fn advance_import_origin(worker: &mut ImportWorker) {
         if worker.current + 1 < worker.origins.len() {
             worker.current += 1;
@@ -1142,6 +1244,7 @@ impl AppCore {
         }
     }
 
+    #[cfg(target_os = "windows")]
     fn import_origin_loaded(&self) {
         let mut guard = self.import_worker.borrow_mut();
         let Some(worker) = guard.as_mut() else {
@@ -1188,6 +1291,7 @@ impl AppCore {
         }
     }
 
+    #[cfg(target_os = "windows")]
     fn finish_firefox_import(&self) {
         let mut guard = self.import_worker.borrow_mut();
         let Some(worker) = guard.as_mut() else {
@@ -1948,6 +2052,7 @@ impl AppCore {
                 &settings_snapshot,
                 None,
                 self.download_config.clone(),
+                true,
             )
         } else {
             let mut context = self.web_context.borrow_mut();
@@ -1962,10 +2067,12 @@ impl AppCore {
                 &settings_snapshot,
                 environment.as_ref(),
                 self.download_config.clone(),
+                false,
             )
         };
         match page_result {
             Ok(page) => {
+                #[cfg(target_os = "windows")]
                 if self.web_environment.borrow().is_none() {
                     *self.web_environment.borrow_mut() =
                         Some(wry::WebViewExtWindows::environment(&page.webview));
@@ -2572,6 +2679,7 @@ impl AppCore {
                 &settings_snapshot,
                 None,
                 self.download_config.clone(),
+                false,
             )
         };
         if let Ok(page) = page {
@@ -2579,6 +2687,20 @@ impl AppCore {
             *self.clear_worker.borrow_mut() = Some((page, Instant::now()));
             self.browser.borrow_mut().settings_status = "Очистка данных сайтов…".to_owned();
             self.request_repaint();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn clear_browsing_data_now(&self) {
+        let pages: Vec<Rc<Page>> = self
+            .browser
+            .borrow()
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.webview.clone())
+            .collect();
+        for page in pages {
+            page.clear_browsing_data_sync();
         }
     }
 
@@ -2791,6 +2913,7 @@ impl AppCore {
                 self.request_repaint();
             },
             Action::ImportFirefox => {
+                #[cfg(target_os = "windows")]
                 let _ = std::fs::remove_file(crate::firefox_import::marker_path());
                 self.start_firefox_import();
             },

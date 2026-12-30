@@ -24,6 +24,12 @@ pub fn trace_timing(label: &str) {
 }
 
 pub fn profile_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"))
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(target_os = "macos"))]
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
@@ -103,9 +109,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
-    wgpu_options.present_above_child_windows = true;
+    wgpu_options.present_above_child_windows = cfg!(target_os = "windows");
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+        setup.instance_descriptor.backends = if cfg!(target_os = "macos") {
+            eframe::wgpu::Backends::METAL
+        } else {
+            eframe::wgpu::Backends::DX12
+        };
     }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -116,7 +126,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             .with_inner_size([1600.0, 1000.0])
             .with_min_inner_size([800.0, 560.0])
             .with_icon(std::sync::Arc::new(crate::assets::window_icon_data()))
-            .with_transparent(true)
+            .with_transparent(cfg!(target_os = "windows"))
             .with_app_id("Waterwolf"),
         persist_window: false,
         centered: false,
@@ -457,7 +467,7 @@ fn resize_direction(
 
 fn global_shortcut(key: egui::Key, modifiers: egui::Modifiers) -> Option<Action> {
     use egui::Key;
-    let ctrl = modifiers.ctrl;
+    let ctrl = modifiers.ctrl || (cfg!(target_os = "macos") && modifiers.command);
     let alt = modifiers.alt;
     let shift = modifiers.shift;
 
@@ -666,9 +676,17 @@ impl eframe::App for App {
         {
             let browser = self.core.browser.borrow();
             if browser.settings.clear_on_exit {
-                let dir = crate::app::profile_dir().join("WebView2");
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::fs::write(dir.join("clear-on-exit.pending"), b"1");
+                #[cfg(target_os = "macos")]
+                {
+                    drop(browser);
+                    self.core.clear_browsing_data_now();
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let dir = crate::app::profile_dir().join("WebView2");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(dir.join("clear-on-exit.pending"), b"1");
+                }
             }
         }
         {
@@ -680,6 +698,7 @@ impl eframe::App for App {
             browser.store.save_if_dirty();
         }
         self.core.save_session();
+        #[cfg(target_os = "windows")]
         let _ = std::fs::remove_dir_all(crate::app::profile_dir().join("WebView2-Private"));
     }
 

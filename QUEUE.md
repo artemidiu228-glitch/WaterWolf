@@ -88,3 +88,11 @@
 - проверка обновлений GitHub Releases (проверено вживую: `Ok(None)` для 0.7.0 при последнем релизе 0.6.2, `last_update_check` обновился) и загрузка установщика;
 - установщик 0.7.0 (NSIS): тихая установка во временную папку, файлы, ярлыки, записи HKCU, `URLAssociations` http/https, `RegisteredApplications`; удаление очищает файлы, ярлыки и реестр; финально установлен в `%LOCALAPPDATA%\Programs\Waterwolf` поверх 0.6.2;
 - `cargo check` без предупреждений, `cargo test --workspace` — все юнит-тесты проходят; CI workflow добавлен.
+
+## 13. Версия для macOS (WKWebView) — 0.7.0
+
+- Добавлен `crates/waterwolf-app/src/webview_macos.rs` на wry/WKWebView с тем же API `Page`, что и Windows-модуль: вкладки, навигация, заголовки, IPC-мост `window.chrome.webview` → `window.ipc`, пользовательские скрипты, автозаполнение паролей, поиск по странице, приватные вкладки (`with_incognito`), загрузки, печать, PDF (`WKPDFConfiguration`), скриншоты (`takeSnapshot`), DevTools, очистка данных.
+- Платформенные ветки: профиль `~/Library/Application Support/Waterwolf`, пароли AES-256-GCM + ключ в Keychain (fallback `passwords.key` 600), сеть и загрузки через `/usr/bin/curl`, диалоги через `osascript`, локальное время через `localtime_r`, Metal-бэкенд wgpu, горячие клавиши Cmd и JS-мост шорткатов со страницы.
+- Windows-сборка и тесты не затронуты: `cargo check` без предупреждений, `cargo test --workspace` — 13/13.
+- macOS-код проверен локально `cargo check --target aarch64-apple-darwin` (и `--tests`) без предупреждений; полная сборка `.app` и тесты выполняются в GitHub Actions (`macos-14`, universal arm64+x86_64, `tools/build-macos.sh`).
+- Ограничения первой macOS-сборки: сетевая блокировка по доменам, импорт cookies/localStorage из Firefox, тёмная тема сайтов и подмена языка страниц пока только в Windows.

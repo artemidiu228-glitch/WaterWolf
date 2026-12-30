@@ -111,12 +111,129 @@ fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if text.len() != 64 || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(32);
+    for pair in text.as_bytes().chunks(2) {
+        let part = std::str::from_utf8(pair).ok()?;
+        out.push(u8::from_str_radix(part, 16).ok()?);
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "macos")]
+fn random_bytes(count: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open("/dev/urandom").ok()?;
+    let mut bytes = vec![0u8; count];
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_key() -> Option<Vec<u8>> {
+    use std::process::Command;
+    if let Ok(output) = Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-a",
+            "waterwolf",
+            "-s",
+            "waterwolf-passwords-key",
+            "-w",
+        ])
+        .output()
+    {
+        if output.status.success() {
+            if let Ok(text) = String::from_utf8(output.stdout) {
+                if let Some(key) = decode_hex(&text) {
+                    return Some(key);
+                }
+            }
+        }
+    }
+    let key_path = crate::app::profile_dir().join("passwords.key");
+    if let Ok(text) = std::fs::read_to_string(&key_path) {
+        if let Some(key) = decode_hex(&text) {
+            return Some(key);
+        }
+    }
+    let key = random_bytes(32)?;
+    let hex = encode_hex(&key);
+    let stored = Command::new("/usr/bin/security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-a",
+            "waterwolf",
+            "-s",
+            "waterwolf-passwords-key",
+            "-w",
+            &hex,
+        ])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    if !stored {
+        if std::fs::write(&key_path, hex.as_bytes()).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    Some(key)
+}
+
+#[cfg(target_os = "macos")]
+fn protect(data: &[u8]) -> Option<Vec<u8>> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    let key = macos_key()?;
+    let nonce_bytes = random_bytes(12)?;
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    let encrypted = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), data)
+        .ok()?;
+    let mut out = nonce_bytes;
+    out.extend_from_slice(&encrypted);
+    Some(out)
+}
+
+#[cfg(target_os = "macos")]
+fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    if data.len() < 13 {
+        return None;
+    }
+    let key = macos_key()?;
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    cipher
+        .decrypt(Nonce::from_slice(&data[..12]), &data[12..])
+        .ok()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn protect(data: &[u8]) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }

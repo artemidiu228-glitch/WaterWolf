@@ -151,7 +151,44 @@ pub fn pick_files(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+pub fn pick_files(
+    _window: &Window,
+    _filters: &[String],
+    multiple: bool,
+    directory: bool,
+) -> Option<Vec<PathBuf>> {
+    use std::process::Command;
+    let script = if directory {
+        "POSIX path of (choose folder with prompt \"Выберите папку\")"
+    } else if multiple {
+        "set theFiles to (choose file with prompt \"Выберите файл\" with multiple selections allowed)\nset out to \"\"\nrepeat with f in theFiles\nset out to out & (POSIX path of f) & linefeed\nend repeat\nreturn out"
+    } else {
+        "POSIX path of (choose file with prompt \"Выберите файл\")"
+    };
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let paths: Vec<PathBuf> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    if paths.is_empty() {
+        None
+    } else {
+        Some(paths)
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[allow(dead_code)]
 pub fn pick_files(
     _window: &Window,
@@ -162,12 +199,14 @@ pub fn pick_files(
     None
 }
 
-#[cfg(target_os = "windows")]
 /// Default folder for screenshots/PDF/update installers: the user's
 /// Downloads folder (created if missing), falling back to the profile dir.
 pub fn downloads_dir() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
+    #[cfg(target_os = "macos")]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    #[cfg(not(target_os = "macos"))]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    let base = home
         .map(|home| home.join("Downloads"))
         .unwrap_or_else(|| crate::app::profile_dir().join("Downloads"));
     let _ = std::fs::create_dir_all(&base);
@@ -175,12 +214,20 @@ pub fn downloads_dir() -> PathBuf {
 }
 
 pub fn pick_save_path(window: &Window, suggested_name: &str) -> Option<PathBuf> {
-    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let owner_hwnd = match window.window_handle().map(|handle| handle.as_raw()) {
-        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as isize,
-        _ => 0,
-    };
-    pick_save_path_hwnd(owner_hwnd, suggested_name)
+    #[cfg(target_os = "windows")]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let owner_hwnd = match window.window_handle().map(|handle| handle.as_raw()) {
+            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as isize,
+            _ => 0,
+        };
+        return pick_save_path_hwnd(owner_hwnd, suggested_name);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = window;
+        pick_save_path_hwnd(0, suggested_name)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -281,12 +328,29 @@ pub fn pick_save_path_hwnd(owner_hwnd: isize, suggested_name: &str) -> Option<Pa
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn pick_save_path(_window: &Window, _suggested_name: &str) -> Option<PathBuf> {
-    None
+#[cfg(target_os = "macos")]
+pub fn pick_save_path_hwnd(_owner_hwnd: isize, suggested_name: &str) -> Option<PathBuf> {
+    use std::process::Command;
+    let escaped = suggested_name.replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "POSIX path of (choose file name with prompt \"Сохранить как\" default name \"{escaped}\")"
+    );
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-e", &script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path))
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn pick_save_path_hwnd(_owner_hwnd: isize, _suggested_name: &str) -> Option<PathBuf> {
     None
 }
@@ -324,7 +388,16 @@ pub fn open_path(path: &str) -> bool {
     result > 32
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn open_path(path: &str) -> bool {
+    std::process::Command::new("/usr/bin/open")
+        .arg(path)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn open_path(_path: &str) -> bool {
     false
 }
@@ -363,7 +436,16 @@ pub fn reveal_path(path: &str) -> bool {
     result > 32
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn reveal_path(path: &str) -> bool {
+    std::process::Command::new("/usr/bin/open")
+        .args(["-R", path])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn reveal_path(_path: &str) -> bool {
     false
 }

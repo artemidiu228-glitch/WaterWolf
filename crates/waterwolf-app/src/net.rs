@@ -200,7 +200,43 @@ pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn http_get(url: &str, accept: Option<&str>, max_bytes: usize) -> Result<Vec<u8>, String> {
+    use std::process::Command;
+    let mut command = Command::new("/usr/bin/curl");
+    command.args([
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "60",
+        "--max-filesize",
+        &max_bytes.to_string(),
+        "-A",
+        &format!("Waterwolf/{}", crate::VERSION),
+    ]);
+    if let Some(accept) = accept {
+        command.args(["-H", &format!("Accept: {accept}")]);
+    }
+    command.arg("--").arg(url);
+    let output = command
+        .output()
+        .map_err(|err| format!("не удалось запустить curl: {err}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if detail.is_empty() {
+            format!("curl завершился с ошибкой: {}", output.status)
+        } else {
+            format!("сервер не отвечает: {detail}")
+        });
+    }
+    if output.stdout.len() > max_bytes {
+        return Err("ответ слишком большой".to_owned());
+    }
+    Ok(output.stdout)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn http_get(_url: &str, _accept: Option<&str>, _max_bytes: usize) -> Result<Vec<u8>, String> {
-    Err("сетевые запросы доступны только в Windows-сборке".to_owned())
+    Err("сетевые запросы доступны только в Windows- и macOS-сборках".to_owned())
 }

@@ -1,6 +1,6 @@
 # Waterwolf
 
-Личный браузер в стиле Firefox: лёгкая оболочка на Rust + egui, страницы — в WebView2 (Chromium Edge). Только для себя: без телеметрии и синхронизации; обновления проверяются через GitHub Releases (вручную или раз в сутки).
+Личный браузер в стиле Firefox: лёгкая оболочка на Rust + egui, страницы — в WebView2 (Chromium Edge) в Windows и WKWebView (WebKit) в macOS. Только для себя: без телеметрии и синхронизации; обновления проверяются через GitHub Releases (вручную или раз в сутки).
 
 ![логотип](logo/waterwolf-logo.png)
 
@@ -59,7 +59,9 @@
 
 ## Установка
 
-Скачай установщик `Waterwolf-Setup-0.7.0.exe` из раздела Releases на GitHub и запусти его — установка идёт для текущего пользователя без прав администратора в `%LOCALAPPDATA%\Programs\Waterwolf`, создаются ярлыки на рабочем столе и в меню «Пуск», установщик можно удалить через «Приложения и возможности». Профиль (`%LOCALAPPDATA%\Waterwolf`) при удалении не стирается. Для запуска без установки рядом с `waterwolf.exe` нужны `msvcp140.dll`, `vcruntime140.dll` и `vcruntime140_1.dll` (есть в установщике).
+**Windows:** скачай установщик `Waterwolf-Setup-0.7.0.exe` из раздела Releases на GitHub и запусти его — установка идёт для текущего пользователя без прав администратора в `%LOCALAPPDATA%\Programs\Waterwolf`, создаются ярлыки на рабочем столе и в меню «Пуск», установщик можно удалить через «Приложения и возможности». Профиль (`%LOCALAPPDATA%\Waterwolf`) при удалении не стирается. Для запуска без установки рядом с `waterwolf.exe` нужны `msvcp140.dll`, `vcruntime140.dll` и `vcruntime140_1.dll` (есть в установщике).
+
+**macOS:** скачай `Waterwolf-0.7.0-macos-universal.zip` из раздела Releases, распакуй и перетащи `Waterwolf.app` в «Программы». Сборка универсальная (Apple Silicon + Intel), собрана в GitHub Actions на macOS 14 и подписана ad-hoc; при первом запуске может понадобиться правый клик → «Открыть» (или `xattr -dr com.apple.quarantine /Applications/Waterwolf.app`). Профиль: `~/Library/Application Support/Waterwolf`.
 
 ## Сборка и запуск
 
@@ -76,11 +78,24 @@ cargo build --release
 
 Аргументы: `--monitor N` (1 — основной монитор, 2 — второй и т. д.), `--maximized`, `--private` (открыть приватные вкладки), остальные аргументы — URL (каждый в своей вкладке).
 
+Сборка для macOS (на Mac с Xcode Command Line Tools; в CI используется `macos-14`):
+
+```bash
+./tools/build-macos.sh                    # текущая архитектура
+WATERWOLF_UNIVERSAL=1 ./tools/build-macos.sh   # универсальная сборка arm64 + x86_64
+open dist/Waterwolf.app
+```
+
+Скрипт собирает `dist/Waterwolf.app` с `packaging/macos/Info.plist` и упаковывает в `dist/Waterwolf-0.7.0-macos-*.zip`.
+
 Нюансы окружения:
 
 - `.cargo/config.toml` направляет `target-dir` в `~/Downloads/wolfity/servo/target`, поэтому `waterwolf.exe` появляется там; для работы нужен установленный **WebView2 Runtime** (в Windows 11 и обновлённой Windows 10 он уже есть). Рядом с exe больше не нужны DLL Servo/GStreamer.
 - Профиль (настройки, история, закладки, сессия, favicons, `WebView2\EBWebView`) лежит в `%LOCALAPPDATA%\Waterwolf`.
 - Импорт Firefox при первом запуске занимает ~13–15 с в фоне (cookies доступны сразу, localStorage дописывается по origin); повторно — кнопкой в настройках.
+- В macOS-сборке профиль лежит в `~/Library/Application Support/Waterwolf`, пароли шифруются AES-256-GCM (ключ в Keychain, при недоступности — файл `passwords.key` с правами 600), приватные вкладки используют non-persistent WKWebsiteDataStore, файловые диалоги — через `osascript`, сеть (обновления, списки, загрузки) — через системный `curl`.
+
+Особенности macOS-версии (0.7.0): это первая сборка под WKWebView, собранная и проверенная компилятором в CI, но не протестированная на реальном Mac. В ней работают вкладки, омнибокс, стартовая, история/закладки/загрузки, настройки, светлая/тёмная тема, приватные вкладки, менеджер паролей, косметическая блокировка и свои правила, пользовательские скрипты, печать/PDF/скриншоты, DevTools, проверка обновлений. Пока не перенесены: сетевая блокировка по списку доменов (работает только косметическая и правила WebKit), импорт cookies/localStorage из Firefox, принудительная тёмная тема сайтов и подмена языка страниц, глобальные горячие клавиши работают через JS-мост при фокусе на странице.
 
 ## Структура
 
@@ -90,7 +105,8 @@ crates/waterwolf-app/            приложение (бинарь waterwolf)
   src/main.rs                  точка входа
   src/app.rs                   eframe-цикл, окно, ввод, шорткаты, clear-on-exit
   src/engine.rs                вкладки, WebView2-страницы, действия, сессия, память, импорт Firefox
-  src/webview.rs               WebView2: создание страниц, события, размещение под egui, CDP, cookies, загрузки, favicon, блокировка запросов
+  src/webview.rs               WebView2 (Windows): создание страниц, события, размещение под egui, CDP, cookies, загрузки, favicon, блокировка запросов
+  src/webview_macos.rs         WKWebView (macOS): wry-страницы, события, bounds, PDF/скриншоты через WKWebView, IPC-мост
   src/ui.rs                    Firefox-подобный chrome на egui (вкладки, омнибокс, стартовая с редактором быстрых ссылок, библиотека, настройки)
   src/theme.rs                 палитра и шрифты Waterwolf
   src/assets.rs                встроенный логотип (logo/png/*.png)
@@ -130,4 +146,4 @@ PLAN.md                        план развития (история + об�
 - [x] Расширенное управление историей (срок хранения, очистка при выходе) и свой менеджер паролей (DPAPI).
 - [x] Приватный режим, пользовательские скрипты, DevTools, печать/PDF/скриншоты, `waterwolf://memory`.
 - [x] Проверка обновлений и загрузка установщика (автообновление — только проверка, установка вручную).
-- [ ] Версия для macOS (WKWebView) — после 0.7.0; Linux не планируется. Дальше обычные обновления только для Windows, macOS — только с крупными релизами вроде 1.0.0.
+- [x] Версия для macOS (WKWebView) — 0.7.0: сборка `Waterwolf.app` (universal) в GitHub Actions, см. `tools/build-macos.sh`. Linux не планируется. Дальше обычные обновления только для Windows, macOS — только с крупными релизами вроде 1.0.0.

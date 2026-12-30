@@ -3,7 +3,9 @@
 //! the UI thread and a cancel flag. The shell performs the transfer itself and
 //! keeps a journal in `downloads.json`.
 
+#[cfg(target_os = "windows")]
 use std::fs::File;
+#[cfg(target_os = "windows")]
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -330,12 +332,72 @@ fn fetch_to_file(
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn fetch_to_file(
+    url: &str,
+    dest: &PathBuf,
+    handle: &DownloadHandle,
+    wake: &egui::Context,
+) -> Result<(), Outcome> {
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+    let mut child = Command::new("/usr/bin/curl")
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "15",
+            "--retry",
+            "2",
+            "-A",
+            &format!("Waterwolf/{}", crate::VERSION),
+            "-o",
+            &dest.to_string_lossy(),
+            "--",
+            url,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| Outcome::Failed(format!("не удалось запустить curl: {err}")))?;
+    loop {
+        if handle.cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Outcome::Cancelled);
+        }
+        if let Ok(meta) = std::fs::metadata(dest) {
+            let size = meta.len();
+            handle.received.store(size, Ordering::Relaxed);
+            if handle.total.load(Ordering::Relaxed) == 0 && size > 0 {
+                handle.total.store(size, Ordering::Relaxed);
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    if let Ok(meta) = std::fs::metadata(dest) {
+                        handle.received.store(meta.len(), Ordering::Relaxed);
+                        handle.total.store(meta.len(), Ordering::Relaxed);
+                    }
+                    return Ok(());
+                }
+                return Err(Outcome::Failed("загрузка не удалась".to_owned()));
+            },
+            Ok(None) => {
+                wake.request_repaint();
+                std::thread::sleep(Duration::from_millis(200));
+            },
+            Err(err) => return Err(Outcome::Failed(err.to_string())),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn fetch_to_file(
     _url: &str,
     _dest: &PathBuf,
     _handle: &DownloadHandle,
     _wake: &egui::Context,
 ) -> Result<(), Outcome> {
-    Err(Outcome::Failed("загрузки поддерживаются только в Windows".to_owned()))
+    Err(Outcome::Failed("загрузки поддерживаются только в Windows- и macOS-сборках".to_owned()))
 }
