@@ -179,6 +179,7 @@ pub struct Browser {
     pub settings_search_input: String,
     pub settings_download_input: String,
     pub settings_status: String,
+    pub quick_links_editor: Option<crate::ui::QuickLinksEditor>,
     pub page_fullscreen: bool,
     pub import_status: String,
     pub library_query: String,
@@ -241,6 +242,7 @@ impl Browser {
             settings_search_input: String::new(),
             settings_download_input,
             settings_status: String::new(),
+            quick_links_editor: None,
             page_fullscreen: false,
             import_status: String::new(),
             library_query: String::new(),
@@ -317,6 +319,9 @@ pub enum Action {
         name: String,
     },
     SetHomepage(String),
+    OpenQuickLinksEditor,
+    CloseQuickLinksEditor,
+    SaveQuickLinks(Vec<crate::favicons::QuickLink>),
     SetVolume(f32),
     SetVerticalTabs(bool),
     ToggleVerticalTabs,
@@ -328,6 +333,7 @@ pub enum Action {
     SetAutofillEnabled(bool),
     SetPasswordSave(bool),
     SetTrackingPrevention(u8),
+    SetAdblockEnabled(bool),
     SetDownloadFolder(String),
     SetAskWhereToSave(bool),
     SetClearOnExit(bool),
@@ -2325,6 +2331,29 @@ impl AppCore {
                 self.browser.borrow_mut().settings.set_homepage(&homepage);
                 self.request_repaint();
             },
+            Action::OpenQuickLinksEditor => {
+                let mut browser = self.browser.borrow_mut();
+                let links = browser.store.quick_links.clone();
+                browser.menu_open = false;
+                browser.tab_menu = None;
+                browser.quick_links_editor = Some(crate::ui::QuickLinksEditor::new(&links));
+                browser.surrender_focus = true;
+                browser.webview_focused = false;
+                drop(browser);
+                self.request_repaint();
+            },
+            Action::CloseQuickLinksEditor => {
+                self.browser.borrow_mut().quick_links_editor = None;
+                self.request_repaint();
+            },
+            Action::SaveQuickLinks(links) => {
+                let mut browser = self.browser.borrow_mut();
+                browser.store.set_quick_links(links);
+                browser.store.save_if_dirty();
+                browser.quick_links_editor = None;
+                drop(browser);
+                self.request_repaint();
+            },
             Action::SetVolume(volume) => {
                 let volume = if volume.is_finite() {
                     volume.clamp(0.0, 1.0)
@@ -2425,6 +2454,14 @@ impl AppCore {
                     .borrow_mut()
                     .settings
                     .set_tracking_prevention(level);
+                self.apply_page_prefs_all();
+                self.request_repaint();
+            },
+            Action::SetAdblockEnabled(enabled) => {
+                self.browser
+                    .borrow_mut()
+                    .settings
+                    .set_adblock_enabled(enabled);
                 self.apply_page_prefs_all();
                 self.request_repaint();
             },

@@ -336,6 +336,9 @@ impl App {
 
     fn escape_action(&self) -> Option<Action> {
         let browser = self.core.browser.borrow();
+        if browser.quick_links_editor.is_some() {
+            return Some(Action::CloseQuickLinksEditor);
+        }
         if browser.find_open {
             return Some(Action::FindClose);
         }
@@ -549,11 +552,15 @@ impl eframe::App for App {
                             }
                         },
                         egui::PointerButton::Extra1 => {
-                            actions.push(Action::Back);
+                            if self.core.browser.borrow().quick_links_editor.is_none() {
+                                actions.push(Action::Back);
+                            }
                             consumed[index] = true;
                         },
                         egui::PointerButton::Extra2 => {
-                            actions.push(Action::Forward);
+                            if self.core.browser.borrow().quick_links_editor.is_none() {
+                                actions.push(Action::Forward);
+                            }
                             consumed[index] = true;
                         },
                         _ => {},
@@ -572,9 +579,11 @@ impl eframe::App for App {
                             actions.push(action);
                             consumed[index] = true;
                         }
-                    } else if let Some(action) = global_shortcut(code, *modifiers) {
-                        actions.push(action);
-                        consumed[index] = true;
+                    } else if self.core.browser.borrow().quick_links_editor.is_none() {
+                        if let Some(action) = global_shortcut(code, *modifiers) {
+                            actions.push(action);
+                            consumed[index] = true;
+                        }
                     }
                 },
                 _ => {},

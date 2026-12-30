@@ -79,6 +79,7 @@ pub struct Store {
     history_dirty: bool,
     bookmarks_dirty: bool,
     downloads_dirty: bool,
+    quick_links_dirty: bool,
 }
 
 fn now_unix() -> u64 {
@@ -170,7 +171,6 @@ impl Store {
         let quick_links: Vec<QuickLink> = std::fs::read_to_string(quick_links_path())
             .ok()
             .and_then(|raw| serde_json::from_str::<Vec<QuickLink>>(&raw).ok())
-            .filter(|links| !links.is_empty())
             .unwrap_or_else(default_quick_links);
         Self {
             history,
@@ -181,6 +181,7 @@ impl Store {
             history_dirty: false,
             bookmarks_dirty: false,
             downloads_dirty: false,
+            quick_links_dirty: false,
         }
     }
 
@@ -294,6 +295,12 @@ impl Store {
         }
     }
 
+    pub fn set_quick_links(&mut self, links: Vec<QuickLink>) {
+        self.quick_links = links;
+        self.quick_links_dirty = true;
+        self.bump();
+    }
+
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.history_dirty = true;
@@ -401,6 +408,10 @@ impl Store {
         if self.downloads_dirty {
             write_json(&downloads_path(), &self.downloads);
             self.downloads_dirty = false;
+        }
+        if self.quick_links_dirty {
+            write_json(&quick_links_path(), &self.quick_links);
+            self.quick_links_dirty = false;
         }
     }
 }

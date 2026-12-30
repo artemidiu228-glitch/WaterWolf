@@ -69,6 +69,9 @@ pub struct Settings {
     /// WebView2 tracking prevention level: 0 off, 1 basic, 2 balanced, 3 strict.
     #[serde(default = "default_tracking")]
     pub tracking_prevention: u8,
+    /// Network-level ad and tracker blocking (EasyList/EasyPrivacy domains).
+    #[serde(default = "default_true")]
+    pub adblock_enabled: bool,
     /// Default download folder; empty means the system Downloads folder.
     #[serde(default)]
     pub download_folder: String,
@@ -127,6 +130,7 @@ impl Default for Settings {
             autofill_enabled: true,
             password_save: true,
             tracking_prevention: default_tracking(),
+            adblock_enabled: true,
             download_folder: String::new(),
             ask_where_to_save: false,
             clear_on_exit: false,
@@ -258,6 +262,11 @@ impl Settings {
 
     pub fn set_tracking_prevention(&mut self, level: u8) {
         self.tracking_prevention = level.min(3);
+        self.save();
+    }
+
+    pub fn set_adblock_enabled(&mut self, enabled: bool) {
+        self.adblock_enabled = enabled;
         self.save();
     }
 

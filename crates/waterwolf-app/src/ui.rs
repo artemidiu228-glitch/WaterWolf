@@ -11,6 +11,7 @@ use egui::{
     pos2, vec2,
 };
 use crate::engine::{Action, AppCore, Browser, Favicon, Tab, display_url};
+use crate::favicons::QuickLink;
 use crate::theme;
 
 const OMNIBOX_ID: &str = "waterwolf-omnibox";
@@ -157,6 +158,7 @@ pub fn draw(ui: &mut Ui, core: &Rc<AppCore>, actions: &mut Vec<Action>) {
         draw_tab_menu(&ctx, &mut browser, actions, width, window_rect.height());
     }
     draw_about(&ctx, &browser, actions);
+    draw_quick_links_editor(&ctx, &mut browser, actions);
 
     let needs_animation = browser
         .active_tab()
@@ -1490,75 +1492,144 @@ fn draw_start_page(
         }
     }
 
+    let edit_w = 190.0;
+    let edit_rect = Rect::from_min_size(
+        pos2(rect.right() - 20.0 - edit_w, rect.top() + 18.0),
+        vec2(edit_w, 30.0),
+    );
+    let edit_resp = ui
+        .interact(
+            edit_rect,
+            Id::unique("waterwolf-quick-links-edit"),
+            Sense::click(),
+        )
+        .on_hover_text("Добавить, изменить или удалить плитки на стартовой");
+    let edit_hovered = edit_resp.hovered();
+    painter.rect_filled(
+        edit_rect,
+        CornerRadius::same(8),
+        if edit_hovered {
+            theme::overlay(24)
+        } else {
+            theme::overlay(12)
+        },
+    );
+    painter.rect_stroke(
+        edit_rect,
+        CornerRadius::same(8),
+        Stroke::new(
+            1.0,
+            if edit_hovered {
+                theme::BORDER_FOCUS
+            } else {
+                theme::BORDER_SUBTLE
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        edit_rect.center(),
+        Align2::CENTER_CENTER,
+        "Изменить быстрые ссылки",
+        theme::font_semibold(12.0),
+        theme::TEXT,
+    );
+    if edit_resp.clicked() {
+        actions.push(Action::OpenQuickLinksEditor);
+    }
+
     // Quick links
     let tile_h = 82.0;
     let gap = 10.0;
     let tiles = &browser.store.quick_links;
-    let count = tiles.len() as f32;
     let max_w = (rect.width() - 48.0).max(200.0);
-    let tile_w = if count > 0.0 {
-        ((max_w - (count - 1.0).max(0.0) * gap) / count).clamp(60.0, 88.0)
-    } else {
-        88.0
-    };
-    let total_w = if count > 0.0 {
-        count * tile_w + (count - 1.0) * gap
-    } else {
-        0.0
-    };
-    let mut tile_x = center_x - total_w / 2.0;
-    let tile_y = search_rect.bottom() + 34.0;
-    for link in tiles {
-        let name = link.name.as_str();
-        let url = link.url.as_str();
-        let tile_rect = Rect::from_min_size(pos2(tile_x, tile_y), vec2(tile_w, tile_h));
-        let resp = ui
-            .interact(tile_rect, Id::unique(("waterwolf-tile", url)), Sense::click())
-            .on_hover_text(url);
-        if resp.hovered() {
-            painter.rect_filled(tile_rect, CornerRadius::same(12), theme::overlay(14));
-        }
-        let circle = pos2(tile_rect.center().x, tile_rect.top() + 27.0);
-        let icon = browser.start_icons.texture(ctx, link);
-        match icon {
-            Some(texture) => {
-                let chip = Rect::from_center_size(circle, vec2(36.0, 36.0));
-                painter.rect_filled(chip, CornerRadius::same(10), Color32::from_rgb(0xf2, 0xf5, 0xfa));
-                let icon_rect = Rect::from_center_size(circle, vec2(26.0, 26.0));
-                painter.image(texture.id(), icon_rect, uv_full(), Color32::WHITE);
-            },
-            None => {
-                let color = link.color();
-                painter.circle_filled(circle, 19.0, Color32::from_rgb(color[0], color[1], color[2]));
-                let letter = name.chars().next().unwrap_or('?').to_string();
-                painter.text(
-                    circle,
-                    Align2::CENTER_CENTER,
-                    letter,
-                    theme::font_semibold(16.0),
-                    Color32::WHITE,
-                );
-            },
-        }
-        let galley = ellipsized(&painter, name, theme::font(12.0), theme::TEXT_MUTED, tile_w - 4.0);
-        painter.galley(
-            pos2(
-                tile_rect.center().x - galley.size().x / 2.0,
-                tile_rect.top() + 54.0,
-            ),
-            galley,
+    let base_y = search_rect.bottom() + 34.0;
+    if tiles.is_empty() {
+        painter.text(
+            pos2(center_x, base_y + 26.0),
+            Align2::CENTER_CENTER,
+            "Нет быстрых ссылок",
+            theme::font(13.0),
             theme::TEXT_MUTED,
         );
-        if resp.clicked() {
-            actions.push(Action::Navigate(url.to_owned()));
+        painter.text(
+            pos2(center_x, base_y + 48.0),
+            Align2::CENTER_CENTER,
+            "Нажмите «Изменить быстрые ссылки» справа сверху, чтобы добавить",
+            theme::font(11.0),
+            theme::TEXT_FAINT,
+        );
+    } else {
+        let max_cols = (((max_w + gap) / (88.0 + gap)).floor() as usize).max(1);
+        let per_row = max_cols.min(tiles.len()).max(1);
+        let tile_w = if tiles.len() <= per_row {
+            let count = tiles.len() as f32;
+            ((max_w - (count - 1.0) * gap) / count).clamp(60.0, 88.0)
+        } else {
+            88.0
+        };
+        for (row_index, row) in tiles.chunks(per_row).enumerate() {
+            let count = row.len() as f32;
+            let row_w = count * tile_w + (count - 1.0) * gap;
+            let mut tile_x = center_x - row_w / 2.0;
+            let tile_y = base_y + row_index as f32 * (tile_h + gap);
+            for (col_index, link) in row.iter().enumerate() {
+                let name = link.name.as_str();
+                let url = link.url.as_str();
+                let tile_rect = Rect::from_min_size(pos2(tile_x, tile_y), vec2(tile_w, tile_h));
+                let resp = ui
+                    .interact(
+                        tile_rect,
+                        Id::unique(("waterwolf-tile", row_index, col_index, url)),
+                        Sense::click(),
+                    )
+                    .on_hover_text(url);
+                if resp.hovered() {
+                    painter.rect_filled(tile_rect, CornerRadius::same(12), theme::overlay(14));
+                }
+                let circle = pos2(tile_rect.center().x, tile_rect.top() + 27.0);
+                let icon = browser.start_icons.texture(ctx, link);
+                match icon {
+                    Some(texture) => {
+                        let chip = Rect::from_center_size(circle, vec2(36.0, 36.0));
+                        painter.rect_filled(chip, CornerRadius::same(10), Color32::from_rgb(0xf2, 0xf5, 0xfa));
+                        let icon_rect = Rect::from_center_size(circle, vec2(26.0, 26.0));
+                        painter.image(texture.id(), icon_rect, uv_full(), Color32::WHITE);
+                    },
+                    None => {
+                        let color = link.color();
+                        painter.circle_filled(circle, 19.0, Color32::from_rgb(color[0], color[1], color[2]));
+                        let letter = name.chars().next().unwrap_or('?').to_string();
+                        painter.text(
+                            circle,
+                            Align2::CENTER_CENTER,
+                            letter,
+                            theme::font_semibold(16.0),
+                            Color32::WHITE,
+                        );
+                    },
+                }
+                let galley = ellipsized(&painter, name, theme::font(12.0), theme::TEXT_MUTED, tile_w - 4.0);
+                painter.galley(
+                    pos2(
+                        tile_rect.center().x - galley.size().x / 2.0,
+                        tile_rect.top() + 54.0,
+                    ),
+                    galley,
+                    theme::TEXT_MUTED,
+                );
+                if resp.clicked() {
+                    actions.push(Action::Navigate(url.to_owned()));
+                }
+                tile_x += tile_w + gap;
+            }
         }
-        tile_x += tile_w + gap;
     }
 
     painter.text(
         pos2(center_x, rect.bottom() - 22.0),
         Align2::CENTER_CENTER,
-        "Waterwolf 0.6.0 · движок WebView2 (Chromium) · Rust",
+        "Waterwolf 0.6.1 · движок WebView2 (Chromium) · Rust",
         theme::font(11.5),
         theme::TEXT_FAINT,
     );
@@ -1778,7 +1849,7 @@ fn draw_about(ctx: &egui::Context, browser: &Browser, actions: &mut Vec<Action>)
                         .color(theme::TEXT),
                 );
                 ui.label(
-                    egui::RichText::new("Версия 0.6.0 · личный браузер")
+                    egui::RichText::new("Версия 0.6.1 · личный браузер")
                         .size(12.5)
                         .color(theme::TEXT_MUTED),
                 );
@@ -1801,6 +1872,313 @@ fn draw_about(ctx: &egui::Context, browser: &Browser, actions: &mut Vec<Action>)
         });
     if !open {
         actions.push(Action::CloseAbout);
+    }
+}
+
+pub struct QuickLinkDraft {
+    key: u64,
+    name: String,
+    url: String,
+}
+
+pub struct QuickLinksEditor {
+    drafts: Vec<QuickLinkDraft>,
+    next_key: u64,
+    focus: Option<u64>,
+    error: String,
+}
+
+impl QuickLinksEditor {
+    pub fn new(links: &[QuickLink]) -> Self {
+        let mut next_key = 1u64;
+        let mut drafts = Vec::with_capacity(links.len());
+        for link in links {
+            let key = next_key;
+            next_key += 1;
+            drafts.push(QuickLinkDraft {
+                key,
+                name: link.name.clone(),
+                url: link.url.clone(),
+            });
+        }
+        Self {
+            drafts,
+            next_key,
+            focus: None,
+            error: String::new(),
+        }
+    }
+}
+
+fn primary_button(ui: &mut Ui, label: &str, width: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let fill = if resp.hovered() {
+        Color32::from_rgb(0x2f, 0x86, 0xe8)
+    } else {
+        theme::ACCENT_DEEP
+    };
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::font_semibold(12.5),
+        Color32::WHITE,
+    );
+    resp.clicked()
+}
+
+fn draw_quick_links_editor(
+    ctx: &egui::Context,
+    browser: &mut Browser,
+    actions: &mut Vec<Action>,
+) {
+    let Some(editor) = browser.quick_links_editor.as_mut() else {
+        return;
+    };
+    let mut save_requested = false;
+    let mut cancel_requested = false;
+    let mut save_links: Option<Vec<QuickLink>> = None;
+    let modal_response = egui::Modal::new(Id::unique("waterwolf-quick-links-editor"))
+        .backdrop_color(Color32::from_black_alpha(150))
+        .frame(
+            egui::Frame::new()
+                .fill(theme::PANEL_BG)
+                .stroke(Stroke::new(1.0, theme::BORDER_SUBTLE))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(16))
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(140),
+                }),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.label(
+                egui::RichText::new("Быстрые ссылки")
+                    .font(theme::font_semibold(16.0))
+                    .color(theme::TEXT),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(
+                    "Плитки на стартовой странице. Адрес можно вставить без https:// — схема добавится сама; пустое название заменится доменом.",
+                )
+                .font(theme::font(11.0))
+                .color(theme::TEXT_MUTED),
+            );
+            ui.add_space(10.0);
+            let mut delete_index: Option<usize> = None;
+            let mut clear_error = false;
+            let mut enter_in_field = false;
+            let focus_key = editor.focus.take();
+            egui::ScrollArea::vertical()
+                .id_salt("waterwolf-quick-links-scroll")
+                .max_height(300.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    if editor.drafts.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Пока нет быстрых ссылок. Нажмите «Добавить ссылку» ниже.",
+                            )
+                            .font(theme::font(12.0))
+                            .color(theme::TEXT_MUTED),
+                        );
+                        ui.add_space(6.0);
+                    }
+                    let row_w = ui.available_width();
+                    let name_w = 150.0;
+                    let delete_w = 28.0;
+                    let gap = 8.0;
+                    let url_w = (row_w - 22.0 - name_w - delete_w - gap * 3.0).max(120.0);
+                    for (index, draft) in editor.drafts.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            let host = crate::favicons::host_of(&draft.url).unwrap_or_default();
+                            let color = crate::favicons::color_for_url(&draft.url);
+                            let letter = draft
+                                .name
+                                .trim()
+                                .chars()
+                                .next()
+                                .or_else(|| host.chars().next())
+                                .unwrap_or('?')
+                                .to_uppercase()
+                                .next()
+                                .unwrap_or('?')
+                                .to_string();
+                            let (chip_rect, _) =
+                                ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
+                            let circle = chip_rect.center();
+                            ui.painter().circle_filled(
+                                circle,
+                                11.0,
+                                Color32::from_rgb(color[0], color[1], color[2]),
+                            );
+                            ui.painter().text(
+                                circle,
+                                Align2::CENTER_CENTER,
+                                letter,
+                                theme::font_semibold(10.5),
+                                Color32::WHITE,
+                            );
+                            let name_id = Id::unique(("waterwolf-quick-name", draft.key));
+                            let name_resp = ui.add_sized(
+                                vec2(name_w, 28.0),
+                                egui::TextEdit::singleline(&mut draft.name)
+                                    .id(name_id)
+                                    .font(theme::font(12.5))
+                                    .text_color(theme::TEXT)
+                                    .hint_text("Название")
+                                    .margin(Margin::symmetric(8, 4)),
+                            );
+                            let url_id = Id::unique(("waterwolf-quick-url", draft.key));
+                            let url_resp = ui.add_sized(
+                                vec2(url_w, 28.0),
+                                egui::TextEdit::singleline(&mut draft.url)
+                                    .id(url_id)
+                                    .font(theme::font(12.5))
+                                    .text_color(theme::TEXT)
+                                    .hint_text("https://example.com")
+                                    .margin(Margin::symmetric(8, 4)),
+                            );
+                            if focus_key == Some(draft.key) {
+                                url_resp.request_focus();
+                            }
+                            if name_resp.changed() || url_resp.changed() {
+                                clear_error = true;
+                            }
+                            if (name_resp.lost_focus() || url_resp.lost_focus())
+                                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                            {
+                                enter_in_field = true;
+                            }
+                            let (del_rect, del_resp) =
+                                ui.allocate_exact_size(vec2(delete_w, 28.0), Sense::click());
+                            let del_resp = del_resp.on_hover_text("Удалить ссылку");
+                            if del_resp.hovered() {
+                                ui.painter().rect_filled(
+                                    del_rect,
+                                    CornerRadius::same(7),
+                                    Color32::from_rgba_unmultiplied(0xe5, 0x48, 0x4d, 40),
+                                );
+                            }
+                            let center = del_rect.center();
+                            let icon_color = if del_resp.hovered() {
+                                theme::DANGER
+                            } else {
+                                theme::TEXT_MUTED
+                            };
+                            let stroke = Stroke::new(1.6, icon_color);
+                            ui.painter().line_segment(
+                                [
+                                    pos2(center.x - 4.5, center.y - 4.5),
+                                    pos2(center.x + 4.5, center.y + 4.5),
+                                ],
+                                stroke,
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    pos2(center.x + 4.5, center.y - 4.5),
+                                    pos2(center.x - 4.5, center.y + 4.5),
+                                ],
+                                stroke,
+                            );
+                            if del_resp.clicked() {
+                                delete_index = Some(index);
+                            }
+                        });
+                    }
+                });
+            if let Some(index) = delete_index {
+                if index < editor.drafts.len() {
+                    editor.drafts.remove(index);
+                }
+                clear_error = true;
+            }
+            if clear_error {
+                editor.error.clear();
+            }
+            ui.add_space(8.0);
+            if text_button(ui, "+ Добавить ссылку", 172.0) {
+                let key = editor.next_key;
+                editor.next_key += 1;
+                editor.drafts.push(QuickLinkDraft {
+                    key,
+                    name: String::new(),
+                    url: String::new(),
+                });
+                editor.focus = Some(key);
+                editor.error.clear();
+            }
+            if !editor.error.is_empty() {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(&editor.error)
+                        .font(theme::font(11.5))
+                        .color(theme::DANGER),
+                );
+            }
+            ui.add_space(10.0);
+            let (line_rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(line_rect, 0.0, theme::BORDER_SUBTLE);
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if primary_button(ui, "Сохранить", 108.0) {
+                        save_requested = true;
+                    }
+                    if text_button(ui, "Отмена", 88.0) {
+                        cancel_requested = true;
+                    }
+                });
+            });
+            if enter_in_field {
+                save_requested = true;
+            }
+        });
+    if modal_response.backdrop_response.clicked() {
+        cancel_requested = true;
+    }
+    if save_requested {
+        let mut links = Vec::new();
+        let mut error = None;
+        for (index, draft) in editor.drafts.iter().enumerate() {
+            let name = draft.name.trim();
+            let url = draft.url.trim();
+            if name.is_empty() && url.is_empty() {
+                continue;
+            }
+            if url.is_empty() {
+                error = Some(format!("Укажите адрес для строки {}", index + 1));
+                break;
+            }
+            match crate::favicons::normalize_quick_link(name, url) {
+                Some(link) => links.push(link),
+                None => {
+                    error = Some(format!("Некорректный адрес: {url}"));
+                    break;
+                }
+            }
+        }
+        if let Some(error) = error {
+            editor.error = error;
+        } else {
+            save_links = Some(links);
+        }
+    }
+    if let Some(links) = save_links {
+        actions.push(Action::SaveQuickLinks(links));
+    } else if cancel_requested {
+        actions.push(Action::CloseQuickLinksEditor);
     }
 }
 
@@ -3380,6 +3758,26 @@ fn draw_settings_page(
                                 });
                                 ui.add_space(10.0);
                                 settings_card(ui, "Приватность и защита", |ui| {
+                                    if settings_toggle_row(
+                                        ui,
+                                        "Блокировать рекламу и трекеры",
+                                        "Сетевой фильтр рекламных сетей, аналитики и трекеров (EasyList/EasyPrivacy)",
+                                        browser.settings.adblock_enabled,
+                                    ) {
+                                        actions.push(Action::SetAdblockEnabled(
+                                            !browser.settings.adblock_enabled,
+                                        ));
+                                    }
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Заблокировано запросов за сеанс: {} · доменов в списке: {}",
+                                            crate::adblock::blocked_total(),
+                                            crate::adblock::domain_count()
+                                        ))
+                                        .font(theme::font(11.0))
+                                        .color(theme::TEXT_MUTED),
+                                    );
+                                    ui.add_space(6.0);
                                     ui.label(
                                         egui::RichText::new("Защита от отслеживания")
                                             .font(theme::font(12.0))
@@ -3566,6 +3964,15 @@ fn draw_settings_page(
                                 settings_card(ui, "Данные и история", |ui| {
                                     if settings_action_row(
                                         ui,
+                                        "Быстрые ссылки",
+                                        &format!("{} шт.", browser.store.quick_links.len()),
+                                        "Изменить",
+                                        86.0,
+                                    ) {
+                                        actions.push(Action::OpenQuickLinksEditor);
+                                    }
+                                    if settings_action_row(
+                                        ui,
                                         "История",
                                         &format!("{history_count} записей"),
                                         "Открыть",
@@ -3633,7 +4040,7 @@ fn draw_settings_page(
                                 ui.add_space(10.0);
                                 settings_card(ui, "О браузере", |ui| {
                                     ui.label(
-                                        egui::RichText::new("Waterwolf 0.6.0 · движок WebView2 (Chromium)")
+                                        egui::RichText::new("Waterwolf 0.6.1 · движок WebView2 (Chromium)")
                                             .font(theme::font(12.5))
                                             .color(theme::TEXT_MUTED),
                                     );

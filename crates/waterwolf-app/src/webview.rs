@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
@@ -237,6 +238,7 @@ pub struct Page {
     background: Cell<bool>,
     pub zoom: Cell<f64>,
     downloads: RefCell<HashMap<String, ICoreWebView2DownloadOperation>>,
+    adblock_enabled: Arc<AtomicBool>,
 }
 
 impl Page {
@@ -309,9 +311,13 @@ impl Page {
             background: Cell::new(false),
             zoom: Cell::new(1.0),
             downloads: RefCell::new(HashMap::new()),
+            adblock_enabled: Arc::new(AtomicBool::new(settings.adblock_enabled)),
         });
 
         attach_events(&page, queue, ctx, download_config, owner_hwnd);
+        if tab_id != u64::MAX {
+            page.install_adblock();
+        }
         page.apply_settings(settings);
         page.apply_user_agent_override();
         if url != "about:blank" {
@@ -429,7 +435,69 @@ impl Page {
         }
     }
 
+    fn install_adblock(&self) {
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+        let env = self.webview.environment();
+        let enabled = self.adblock_enabled.clone();
+        unsafe {
+            let filter = windows::core::HSTRING::from("*");
+            let _ = self.core.AddWebResourceRequestedFilter(
+                &filter,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+            let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                if !enabled.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                if args.ResourceContext(&mut context).is_err() {
+                    return Ok(());
+                }
+                if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+                    return Ok(());
+                }
+                let Ok(request) = args.Request() else {
+                    return Ok(());
+                };
+                let mut uri_ptr = PWSTR::null();
+                if request.Uri(&mut uri_ptr).is_err() {
+                    return Ok(());
+                }
+                let uri = pwstr_string(uri_ptr);
+                windows::Win32::System::Com::CoTaskMemFree(Some(uri_ptr.0 as *const c_void));
+                if !crate::adblock::is_blocked_url(&uri) {
+                    return Ok(());
+                }
+                let headers = windows::core::HSTRING::from(
+                    "Content-Type: text/plain\r\nContent-Length: 0\r\nCache-Control: no-store",
+                );
+                let status = windows::core::HSTRING::from("Forbidden");
+                let empty: &'static [u8] = b"";
+                let stream = SHCreateMemStream(Some(empty));
+                if let Ok(response) =
+                    env.CreateWebResourceResponse(stream.as_ref(), 403, &status, &headers)
+                {
+                    if args.SetResponse(&response).is_ok() {
+                        crate::adblock::record_blocked();
+                        if std::env::var_os("WATERWOLF_DEBUG_ADBLOCK").is_some() {
+                            eprintln!("[adblock] blocked {uri}");
+                        }
+                    }
+                }
+                Ok(())
+            }));
+            let _ = self
+                .core
+                .add_WebResourceRequested(&handler, std::ptr::null_mut());
+        }
+    }
+
     pub fn apply_settings(&self, settings: &crate::settings::Settings) {
+        self.adblock_enabled
+            .store(settings.adblock_enabled, Ordering::Relaxed);
         unsafe {
             if let Ok(core_settings) = self.core.Settings() {
                 let _ = core_settings.SetAreDefaultContextMenusEnabled(settings.context_menu_enabled);

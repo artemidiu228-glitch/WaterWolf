@@ -19,25 +19,59 @@ pub struct QuickLink {
 
 impl QuickLink {
     pub fn color(&self) -> [u8; 3] {
-        let host = host_of(&self.url).unwrap_or_default();
-        if let Some(color) = known_color(&host) {
-            return color;
-        }
-        const COLORS: [[u8; 3]; 8] = [
-            [0x3d, 0x6f, 0xb5],
-            [0x2f, 0x8a, 0x6e],
-            [0x9a, 0x5a, 0xb5],
-            [0xc0, 0x6a, 0x2e],
-            [0x3a, 0x8a, 0xb0],
-            [0xb0, 0x4a, 0x5a],
-            [0x5a, 0x7a, 0x3a],
-            [0x6a, 0x6a, 0x8a],
-        ];
-        let hash = host
-            .bytes()
-            .fold(0u32, |acc, byte| acc.wrapping_mul(31).wrapping_add(byte as u32));
-        COLORS[(hash as usize) % COLORS.len()]
+        color_for_url(&self.url)
     }
+}
+
+pub fn color_for_url(url: &str) -> [u8; 3] {
+    let host = host_of(url).unwrap_or_default();
+    if let Some(color) = known_color(&host) {
+        return color;
+    }
+    const COLORS: [[u8; 3]; 8] = [
+        [0x3d, 0x6f, 0xb5],
+        [0x2f, 0x8a, 0x6e],
+        [0x9a, 0x5a, 0xb5],
+        [0xc0, 0x6a, 0x2e],
+        [0x3a, 0x8a, 0xb0],
+        [0xb0, 0x4a, 0x5a],
+        [0x5a, 0x7a, 0x3a],
+        [0x6a, 0x6a, 0x8a],
+    ];
+    let hash = host
+        .bytes()
+        .fold(0u32, |acc, byte| acc.wrapping_mul(31).wrapping_add(byte as u32));
+    COLORS[(hash as usize) % COLORS.len()]
+}
+
+/// Normalizes a quick link entered in the editor: trims fields, adds
+/// `https://` when the scheme is missing, accepts only http(s), and derives
+/// a name from the host when left empty. Returns `None` for an invalid URL.
+pub fn normalize_quick_link(name: &str, input: &str) -> Option<QuickLink> {
+    let input = input.trim();
+    if input.is_empty() {
+        return None;
+    }
+    let candidate = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("https://{input}")
+    };
+    let parsed = url::Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let name = name.trim();
+    let name = if name.is_empty() {
+        host.strip_prefix("www.").unwrap_or(host).to_owned()
+    } else {
+        name.to_owned()
+    };
+    Some(QuickLink {
+        name,
+        url: parsed.to_string(),
+    })
 }
 
 fn known_color(host: &str) -> Option<[u8; 3]> {

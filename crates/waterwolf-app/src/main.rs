@@ -3,6 +3,7 @@
 // Release builds are GUI-subsystem apps: no console window flashes on launch.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod adblock;
 mod app;
 mod assets;
 mod compat;
