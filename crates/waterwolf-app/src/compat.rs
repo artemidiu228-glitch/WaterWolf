@@ -388,32 +388,55 @@ const FIND_SCRIPT: &str = r#"(function () {
 /// `<video>`/`<audio>` elements, including ones created later. The value is
 /// applied again on every `play` / `loadedmetadata` event.
 const VOLUME_SCRIPT: &str = r#"(function () {
+  if (window.__wwVolumeInit) return;
+  window.__wwVolumeInit = true;
   if (typeof window.__wwVolume !== 'number') window.__wwVolume = 1;
+  var siteControlled = new WeakSet();
+  var appliedVolume = new WeakMap();
+  var applying = false;
   function apply(el, unmute) {
     if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+    if (siteControlled.has(el)) return;
     var v = Number(window.__wwVolume);
     if (!(v >= 0)) v = 0;
     if (v > 1) v = 1;
+    applying = true;
     try {
       el.volume = v;
+      appliedVolume.set(el, v);
       if (unmute) el.muted = v <= 0;
     } catch (e) {}
+    applying = false;
   }
-  function applyTree(root, unmute) {
+  function applyTree(root, unmute, force) {
     if (!root) return;
     try {
       var list = root.querySelectorAll ? root.querySelectorAll('video,audio') : [];
-      for (var i = 0; i < list.length; i++) apply(list[i], unmute);
+      for (var i = 0; i < list.length; i++) {
+        if (force) siteControlled.delete(list[i]);
+        apply(list[i], unmute);
+      }
     } catch (e) {}
   }
   window.__wwSetVolume = function (v) {
     v = Number(v);
     if (!(v >= 0)) v = 0;
     if (v > 1) v = 1;
+    var changed = Math.abs(Number(window.__wwVolume) - v) > 0.001;
     window.__wwVolume = v;
-    applyTree(document, true);
+    if (!changed && window.__wwVolumeApplied) return v;
+    window.__wwVolumeApplied = true;
+    applyTree(document, true, true);
     return v;
   };
+  document.addEventListener('volumechange', function (e) {
+    var el = e.target;
+    if (!el || (el.tagName !== 'VIDEO' && el.tagName !== 'AUDIO')) return;
+    if (applying) return;
+    var last = appliedVolume.get(el);
+    if (typeof last === 'number' && Math.abs(Number(el.volume) - last) < 0.001) return;
+    siteControlled.add(el);
+  }, true);
   document.addEventListener('play', function (e) { apply(e.target, false); }, true);
   document.addEventListener('playing', function (e) { apply(e.target, false); }, true);
   document.addEventListener('loadedmetadata', function (e) { apply(e.target, false); }, true);

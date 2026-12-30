@@ -878,7 +878,7 @@ fn draw_vertical_chrome(
 
     painter.line_segment(
         [
-            pos2(sidebar_w - 0.5, top),
+            pos2(sidebar_w - 0.5, top + header_h),
             pos2(sidebar_w - 0.5, window_rect.bottom()),
         ],
         Stroke::new(1.0, theme::border_subtle()),
@@ -908,31 +908,9 @@ fn draw_vertical_tabs(
             window_rect.bottom(),
         ),
     );
-    painter.rect_filled(sidebar, 0.0, theme::bg_chrome());
-    painter.line_segment(
-        [
-            pos2(sidebar.right() - 0.5, sidebar.top()),
-            pos2(sidebar.right() - 0.5, sidebar.bottom()),
-        ],
-        Stroke::new(1.0, theme::border_subtle()),
-    );
-
-    let header = Rect::from_min_size(
-        pos2(sidebar.left() + 10.0, sidebar.top()),
-        vec2(sidebar.width() - 20.0, theme::VERTICAL_HEADER_H),
-    );
-    painter.text(
-        pos2(header.left() + 2.0, header.center().y),
-        Align2::LEFT_CENTER,
-        "Вкладки",
-        theme::font_semibold(11.5),
-        theme::text_muted(),
-    );
+    painter.rect_filled(sidebar, 0.0, theme::bg_toolbar());
     let list_rect = Rect::from_min_max(
-        pos2(
-            sidebar.left() + 4.0,
-            sidebar.top() + theme::VERTICAL_HEADER_H + 2.0,
-        ),
+        pos2(sidebar.left() + 4.0, sidebar.top() + 6.0),
         pos2(sidebar.right() - 4.0, sidebar.bottom() - 4.0),
     );
     let row_h = 28.0;
@@ -1946,7 +1924,7 @@ fn draw_toolbar(
     let profile_name = crate::app::active_profile_name();
     let profile_display = crate::profiles::display_name(&profile_name);
     let profile_meta = crate::profiles::meta(&profile_name);
-    let profile_rect = Rect::from_center_size(pos2(bar_right - 154.0, cy), vec2(26.0, 26.0));
+    let profile_rect = Rect::from_center_size(pos2(bar_right - 180.0, cy), vec2(26.0, 26.0));
     let profile_response = ui
         .interact(profile_rect, Id::unique("waterwolf-profile"), Sense::click())
         .on_hover_text(format!("Профиль: {profile_display}"));
@@ -2150,7 +2128,6 @@ fn draw_start_page(
     draw_vertical_gradient(&painter, rect, theme::start_top(), theme::start_bottom());
 
     let private_tab = browser.active_tab().is_some_and(|tab| tab.private);
-    let private_variant = browser.active_tab().map(|tab| tab.id as usize % 3).unwrap_or(0);
     // Faint painting of a wolf in a moonlit winter night behind the start page,
     // a custom wallpaper chosen in Settings, or a secret wallpaper for private tabs.
     let wallpaper_setting = browser.settings.newtab_wallpaper.trim().to_owned();
@@ -2163,7 +2140,7 @@ fn draw_start_page(
     let private_secret = private_tab && wallpaper_setting.is_empty();
     let wallpaper = custom.or_else(|| {
         if private_secret {
-            browser.start_icons.private_wallpaper(ctx, private_variant)
+            browser.start_icons.private_wallpaper(ctx)
         } else if wallpaper_setting.is_empty() && !theme::is_light() {
             browser.start_icons.wallpaper(ctx)
         } else {
@@ -2178,13 +2155,7 @@ fn draw_start_page(
             texture.id(),
             image_rect,
             uv_full(),
-            Color32::from_white_alpha(if custom_active {
-                210
-            } else if private_secret {
-                165
-            } else {
-                46
-            }),
+            Color32::from_white_alpha(if custom_active { 210 } else { 46 }),
         );
         let fade = 150.0_f32.min(rect.height() * 0.22);
         let top_fade = Rect::from_min_size(rect.left_top(), vec2(rect.width(), fade));
@@ -2226,34 +2197,11 @@ fn draw_start_page(
         theme::text(),
     );
 
-    if private_tab {
-        let hint = "Приватная вкладка — история, cookies и данные сайтов не сохраняются";
-        let galley = ellipsized(
-            &painter,
-            hint,
-            theme::font(12.5),
-            theme::accent(),
-            (rect.width() - 80.0).max(200.0),
-        );
-        let pill = Rect::from_center_size(
-            pos2(center_x, anchor_y + 122.0),
-            galley.size() + vec2(24.0, 10.0),
-        );
-        painter.rect_filled(pill, CornerRadius::same(11), theme::overlay(18));
-        painter.rect_stroke(
-            pill,
-            CornerRadius::same(11),
-            Stroke::new(1.0, theme::border_subtle()),
-            StrokeKind::Inside,
-        );
-        painter.galley(pill.center() - galley.size() / 2.0, galley, theme::accent());
-    }
-
     // Search box
     let search_width = (rect.width() * 0.5).clamp(360.0, 640.0);
     let search_height = 46.0;
     let search_rect = Rect::from_center_size(
-        pos2(center_x, anchor_y + 160.0),
+        pos2(center_x, anchor_y + 132.0),
         vec2(search_width, search_height),
     );
     let search_id = start_search_id();
@@ -2537,9 +2485,8 @@ let submenu = browser.menu_submenu.clone();
                     }
                     if is_open("create") {
                         menu_subitem(ui, "Новая вкладка", Some("Ctrl+T"), actions, Action::NewTab);
-                        menu_subitem(ui, "Новая приватная вкладка", Some("Ctrl+Shift+P"), actions, Action::NewPrivateTab);
+                        menu_subitem(ui, "Приватное окно", Some("Ctrl+Shift+P"), actions, Action::NewPrivateTab);
                         menu_subitem(ui, "Новое окно", Some("Ctrl+N"), actions, Action::NewWindow);
-                        menu_subitem(ui, "Новое приватное окно", Some("Ctrl+Shift+N"), actions, Action::NewPrivateWindow);
                         menu_subitem(ui, "Окно гостя", None, actions, Action::NewGuestWindow);
                         menu_subitem(ui, "Восстановить закрытое окно", None, actions, Action::ReopenClosedWindow);
                         menu_subitem(ui, "Восстановить вкладку", Some("Ctrl+Shift+T"), actions, Action::RestoreClosedTab);
@@ -3914,6 +3861,10 @@ fn draw_quick_links_editor(
 }
 
 // ── Icons ─────────────────────────────────────────────────────────────────
+
+fn draw_icon_star_outline(painter: &Painter, c: Pos2, color: Color32) {
+    draw_icon_star(painter, c, color, false);
+}
 
 fn draw_icon_profile(painter: &Painter, c: Pos2, color: Color32) {
     painter.circle_filled(pos2(c.x, c.y - 3.2), 3.1, color);
@@ -6607,21 +6558,26 @@ fn settings_card<R>(
     title: &str,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    ui.add_space(4.0);
-    let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rule, 0.0, theme::border_subtle());
-    ui.add_space(7.0);
-    ui.label(
-        egui::RichText::new(title)
-            .font(theme::font_semibold(13.0))
-            .color(theme::text()),
-    );
-    ui.add_space(3.0);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 3.0;
-        add_contents(ui)
-    })
-    .inner
+    egui::Frame::new()
+        .fill(theme::panel_bg())
+        .stroke(Stroke::new(1.0, theme::border_subtle()))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(title)
+                    .font(theme::font_semibold(15.0))
+                    .color(theme::text()),
+            );
+            ui.add_space(6.0);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                add_contents(ui)
+            })
+            .inner
+        })
+        .inner
 }
 
 fn settings_radio_row(ui: &mut Ui, name: &str, detail: &str, selected: bool) -> bool {
@@ -6863,41 +6819,36 @@ fn shortcut_label(action: &str) -> String {
     .to_owned()
 }
 
-fn settings_tab_button(ui: &mut Ui, label: &str, selected: bool) -> bool {
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        theme::font_semibold(12.5),
-        theme::text(),
-    );
-    let width = (galley.size().x + 26.0).max(64.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
-    let fill = if selected {
-        theme::accent_deep()
+fn settings_nav_item(
+    ui: &mut Ui,
+    label: &str,
+    icon: fn(&Painter, Pos2, Color32),
+    selected: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), theme::overlay(26));
     } else if resp.hovered() {
-        theme::overlay(24)
-    } else {
-        theme::overlay(10)
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(8),
-        Stroke::new(
-            1.0,
-            if selected {
-                theme::accent()
-            } else {
-                theme::border_subtle()
-            },
-        ),
-        StrokeKind::Inside,
+        ui.painter().rect_filled(rect, CornerRadius::same(8), theme::overlay(12));
+    }
+    if selected {
+        let bar = Rect::from_min_size(
+            pos2(rect.left(), rect.center().y - 9.0),
+            vec2(3.0, 18.0),
+        );
+        ui.painter().rect_filled(bar, CornerRadius::same(2), theme::accent());
+    }
+    icon(
+        ui.painter(),
+        pos2(rect.left() + 20.0, rect.center().y),
+        if selected { theme::accent() } else { theme::text_muted() },
     );
     ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
+        pos2(rect.left() + 40.0, rect.center().y),
+        Align2::LEFT_CENTER,
         label,
-        theme::font_semibold(12.5),
-        if selected { Color32::WHITE } else { theme::text() },
+        theme::font(if selected { 13.0 } else { 13.0 }),
+        theme::text(),
     );
     resp.clicked()
 }
@@ -6911,216 +6862,86 @@ fn draw_settings_page(
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         let painter = ui.painter().clone();
         painter.rect_filled(rect, 0.0, theme::page_bg());
-        let max_w = 980.0_f32.min(rect.width() - 40.0);
+        let max_w = 1120.0_f32.min(rect.width() - 40.0);
         let pad = ((rect.width() - max_w) / 2.0).max(20.0);
-        let col_gap = 24.0;
-        let col_w = ((max_w - col_gap) / 2.0).max(260.0);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
-                    ui.vertical(|ui| {
-                        ui.set_width(max_w);
-                        ui.add_space(16.0);
-                        ui.label(
-                            egui::RichText::new("Настройки")
-                                .font(theme::font_semibold(20.0))
-                                .color(theme::text()),
-                        );
-                        ui.add_space(10.0);
-                        let tabs: [(&str, &str); 7] = [
-                            ("tab0", "Поиск"),
-                            ("tab1", "Внешний вид"),
-                            ("tab2", "Приватность"),
-                            ("tab3", "Пароли и расширения"),
-                            ("tab4", "Окно и загрузки"),
-                            ("tab5", "Данные и профили"),
-                            ("tab6", "О браузере"),
-                        ];
-                        let active = browser.settings_tab.min(tabs.len() - 1);
-                        let mut next_tab = active;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                            for (index, (_, name)) in tabs.iter().enumerate() {
-                                if settings_tab_button(ui, name, active == index) {
-                                    next_tab = index;
-                                }
-                            }
-                        });
-                        if next_tab != active {
-                            browser.settings_tab = next_tab;
-                        }
-                        let active_tab = next_tab;
-                        ui.add_space(10.0);
-                        ui.horizontal_top(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_width(col_w);
-                                if active_tab == 0 {
-                                    settings_card(ui, "Поиск в интернете", |ui| {
-                                        for engine in crate::settings::SEARCH_ENGINES {
-                                            let selected =
-                                                browser.settings.search_template == engine.template;
-                                            if settings_radio_row(
-                                                ui,
-                                                engine.name,
-                                                engine.template,
-                                                selected,
-                                            ) {
-                                                actions.push(Action::SetSearchEngine {
-                                                    template: engine.template.to_owned(),
-                                                    name: engine.name.to_owned(),
-                                                });
-                                            }
-                                        }
-                                        let custom_selected = !crate::settings::SEARCH_ENGINES
-                                            .iter()
-                                            .any(|engine| {
-                                                engine.template == browser.settings.search_template
-                                            });
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 104.0).max(120.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut browser.settings_search_input,
-                                                )
-                                                .font(theme::font(12.5))
-                                                .align(Align2::LEFT_CENTER)
-                                                .text_color(theme::text())
-                                                .hint_text(if custom_selected {
-                                                    "Свой шаблон (активен)"
-                                                } else {
-                                                    "Свой шаблон с %s"
-                                                })
-                                                .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Применить", 90.0)
-                                                && !browser.settings_search_input.trim().is_empty()
-                                            {
-                                                actions.push(Action::SetSearchEngine {
-                                                    template: browser.settings_search_input.clone(),
-                                                    name: "поиск".to_owned(),
-                                                });
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Поиск и омнибокс", |ui| {
-                                        let engines = browser.settings.custom_search_engines.clone();
-                                        ui.label(
-                                            egui::RichText::new("Дополнительные поисковики с ключевым словом (например @yt)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        for (index, engine) in engines.iter().enumerate() {
-                                            ui.horizontal(|ui| {
-                                                let keyword = if engine.keyword.is_empty() {
-                                                    String::new()
-                                                } else {
-                                                    format!("@{} ", engine.keyword)
-                                                };
-                                                ui.label(
-                                                    egui::RichText::new(format!("{}{}", keyword, engine.name))
-                                                        .font(theme::font(12.0))
-                                                        .color(theme::text()),
-                                                );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if text_button(ui, "Удалить", 68.0) {
-                                                        actions.push(Action::RemoveCustomSearchEngine(index));
-                                                    }
-                                                    if text_button(ui, "Изменить", 72.0) {
-                                                        browser.settings_engine_edit_index = Some(index);
-                                                        browser.settings_engine_name_input = engine.name.clone();
-                                                        browser.settings_engine_keyword_input = engine.keyword.clone();
-                                                        browser.settings_engine_template_input = engine.template.clone();
-                                                        browser.settings_engine_suggest_input = engine.suggest_template.clone();
-                                                    }
-                                                });
-                                            });
-                                            if browser.settings_engine_edit_index == Some(index) {
-                                                ui.horizontal(|ui| {
-                                                    internal_input(ui, &mut browser.settings_engine_name_input, "Название", 100.0);
-                                                    internal_input(ui, &mut browser.settings_engine_keyword_input, "@yt", 56.0);
-                                                    internal_input(ui, &mut browser.settings_engine_template_input, "https://…?q=%s", 170.0);
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    internal_input(ui, &mut browser.settings_engine_suggest_input, "URL подсказок с %s (необяз.)", 220.0);
-                                                    if text_button(ui, "Сохранить", 82.0) {
-                                                        actions.push(Action::UpdateCustomSearchEngine {
-                                                            index,
-                                                            name: browser.settings_engine_name_input.clone(),
-                                                            keyword: browser.settings_engine_keyword_input.clone(),
-                                                            template: browser.settings_engine_template_input.clone(),
-                                                            suggest_template: browser.settings_engine_suggest_input.clone(),
-                                                        });
-                                                    }
-                                                    if text_button(ui, "Отмена", 70.0) {
-                                                        browser.settings_engine_edit_index = None;
-                                                    }
-                                                });
-                                            }
-                                        }
-                                        ui.horizontal(|ui| {
-                                            internal_input(ui, &mut browser.settings_engine_name_input, "Название", 110.0);
-                                            internal_input(ui, &mut browser.settings_engine_keyword_input, "@yt", 56.0);
-                                            internal_input(ui, &mut browser.settings_engine_template_input, "https://…?q=%s", 180.0);
-                                            if text_button(ui, "Добавить", 78.0)
-                                                && !browser.settings_engine_template_input.trim().is_empty()
-                                            {
-                                                actions.push(Action::AddCustomSearchEngine {
-                                                    name: browser.settings_engine_name_input.clone(),
-                                                    keyword: browser.settings_engine_keyword_input.clone(),
-                                                    template: browser.settings_engine_template_input.clone(),
-                                                });
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            internal_input(ui, &mut browser.settings_opensearch_input, "URL OpenSearch XML", 230.0);
-                                            if text_button(ui, "Импорт OpenSearch", 140.0)
-                                                && !browser.settings_opensearch_input.trim().is_empty()
-                                            {
-                                                actions.push(Action::ImportOpenSearch(browser.settings_opensearch_input.clone()));
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new("Поиск в приватных вкладках (шаблон с %s; пусто — обычный поиск)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_private_search_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .hint_text("https://duckduckgo.com/?q=%s")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                let template = browser.settings_private_search_input.trim().to_owned();
-                                                let name = if template.is_empty() {
-                                                    String::new()
-                                                } else {
-                                                    "Приватный поиск".to_owned()
-                                                };
-                                                actions.push(Action::SetPrivateSearch { template, name });
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Подсказки поиска",
-                                            "Запрашивать подсказки у поисковой системы (учитывается suggest_template своих поисковиков)",
-                                            browser.settings.search_suggestions_enabled,
-                                        ) {
-                                            actions.push(Action::SetSearchSuggestions(!browser.settings.search_suggestions_enabled));
-                                        }
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 1 {
+        let sidebar_w = 250.0;
+        let gap = 28.0;
+        let content_w = (max_w - sidebar_w - gap).max(320.0);
+        let sidebar_rect = Rect::from_min_size(
+            pos2(rect.left() + pad, rect.top() + 22.0),
+            vec2(sidebar_w, (rect.height() - 44.0).max(120.0)),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(sidebar_rect), |ui| {
+            ui.set_width(sidebar_w);
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(theme::bg_omnibox())
+                .stroke(Stroke::new(1.0, theme::border_subtle()))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut browser.settings_search)
+                            .frame(egui::Frame::NONE)
+                            .font(theme::font(12.5))
+                            .text_color(theme::text())
+                            .hint_text("Найти в параметрах")
+                            .desired_width(ui.available_width()),
+                    );
+                });
+            ui.add_space(12.0);
+            let query_empty = browser.settings_search.trim().is_empty();
+            let categories: [(&str, fn(&Painter, Pos2, Color32)); 7] = [
+                ("Общие", draw_icon_home),
+                ("Дом", draw_icon_star_outline),
+                ("Поиск", draw_icon_search),
+                ("Приватность и защита", draw_icon_lock),
+                ("Пароли и расширения", draw_icon_profile),
+                ("Данные и профили", draw_icon_history),
+                ("О браузере", draw_icon_globe),
+            ];
+            let active = browser.settings_tab.min(categories.len() - 1);
+            for (index, (name, icon)) in categories.iter().enumerate() {
+                if settings_nav_item(ui, name, *icon, query_empty && active == index) {
+                    browser.settings_tab = index;
+                    browser.settings_search.clear();
+                }
+            }
+            ui.add_space(16.0);
+            ui.label(
+                egui::RichText::new(format!("Waterwolf {}", crate::VERSION))
+                    .font(theme::font(11.0))
+                    .color(theme::text_faint()),
+            );
+        });
+        let content_rect = Rect::from_min_size(
+            pos2(sidebar_rect.right() + gap, rect.top()),
+            vec2(content_w, rect.height()),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("waterwolf-settings-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_width(content_w);
+                    ui.add_space(22.0);
+                    let query = browser.settings_search.trim().to_lowercase();
+                    let query_empty = query.is_empty();
+                    let active = browser.settings_tab.min(6);
+                    let heading = if query_empty {
+                        ["Общие", "Дом", "Поиск", "Приватность и защита", "Пароли и расширения", "Данные и профили", "О браузере"][active]
+                    } else {
+                        "Результаты поиска"
+                    };
+                    ui.label(
+                        egui::RichText::new(heading)
+                            .font(theme::font_semibold(22.0))
+                            .color(theme::text()),
+                    );
+                    ui.add_space(12.0);
+                    let mut any_shown = false;
+                    if (query_empty && active == 0) || (!query_empty && "оформление".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Оформление", |ui| {
                                         let current_preset = if browser.settings.theme_preset.is_empty() {
                                             if browser.settings.light_theme { "light" } else { "dark" }
@@ -7241,7 +7062,64 @@ fn draw_settings_page(
                                             });
                                         }
                                     });
-                                    ui.add_space(10.0);
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "страница".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Страница", |ui| {
+                                        if let Some(value) = settings_zoom_row(
+                                            ui,
+                                            "Масштаб по умолчанию",
+                                            browser.settings.default_zoom,
+                                            Id::unique("waterwolf-settings-zoom"),
+                                        ) {
+                                            actions.push(Action::SetDefaultZoom(value));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "JavaScript",
+                                            "Скрипты на страницах; изменение применится после перезагрузки",
+                                            browser.settings.javascript_enabled,
+                                        ) {
+                                            actions.push(Action::SetJavascriptEnabled(
+                                                !browser.settings.javascript_enabled,
+                                            ));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Контекстное меню страниц",
+                                            "Стандартное меню Chromium по правому клику",
+                                            browser.settings.context_menu_enabled,
+                                        ) {
+                                            actions.push(Action::SetContextMenuEnabled(
+                                                !browser.settings.context_menu_enabled,
+                                            ));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Автозаполнение форм",
+                                            "Подсказки имён, адресов, email и телефонов",
+                                            browser.settings.autofill_enabled,
+                                        ) {
+                                            actions.push(Action::SetAutofillEnabled(
+                                                !browser.settings.autofill_enabled,
+                                            ));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Сохранять пароли",
+                                            "Предлагать сохранить пароль в WebView2",
+                                            browser.settings.password_save,
+                                        ) {
+                                            actions.push(Action::SetPasswordSave(
+                                                !browser.settings.password_save,
+                                            ));
+                                        }
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "шрифты и словарь".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Шрифты и словарь", |ui| {
                                         ui.label(
                                             egui::RichText::new("Свой шрифт страниц (например, Segoe UI)")
@@ -7321,7 +7199,90 @@ fn draw_settings_page(
                                             ));
                                         }
                                     });
-                                    ui.add_space(10.0);
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "шрифты и язык страниц".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Шрифты и язык страниц", |ui| {
+                                        ui.label(
+                                            egui::RichText::new("Шрифт страниц")
+                                                .font(theme::font(12.0))
+                                                .color(theme::text_muted()),
+                                        );
+                                        for (code, name) in crate::settings::PAGE_FONTS {
+                                            if settings_radio_row(
+                                                ui,
+                                                name,
+                                                "",
+                                                browser.settings.page_font == code,
+                                            ) {
+                                                actions.push(Action::SetPageFont(code.to_owned()));
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Базовый размер шрифта")
+                                                .font(theme::font(12.0))
+                                                .color(theme::text_muted()),
+                                        );
+                                        for (size, name) in [
+                                            (0u32, "Как на сайте"),
+                                            (14u32, "14 px"),
+                                            (16u32, "16 px"),
+                                            (18u32, "18 px"),
+                                            (20u32, "20 px"),
+                                        ] {
+                                            if settings_radio_row(
+                                                ui,
+                                                name,
+                                                "",
+                                                browser.settings.page_font_size == size,
+                                            ) {
+                                                actions.push(Action::SetPageFontSize(size));
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Язык страниц (Accept-Language)")
+                                                .font(theme::font(12.0))
+                                                .color(theme::text_muted()),
+                                        );
+                                        for (code, name) in crate::settings::PAGE_LANGUAGES {
+                                            if settings_radio_row(
+                                                ui,
+                                                name,
+                                                code,
+                                                browser.settings.page_language == code,
+                                            ) {
+                                                actions.push(Action::SetPageLanguage(code.to_owned()));
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Тёмная тема для сайтов",
+                                            "Принудительно затемнять страницы без своей тёмной темы",
+                                            browser.settings.force_dark_mode,
+                                        ) {
+                                            actions.push(Action::SetForceDarkMode(
+                                                !browser.settings.force_dark_mode,
+                                            ));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Проверка орфографии",
+                                            "Включает spellcheck в полях ввода (IME работает нативно в WebView2)",
+                                            browser.settings.spellcheck_enabled,
+                                        ) {
+                                            actions.push(Action::SetSpellcheckEnabled(
+                                                !browser.settings.spellcheck_enabled,
+                                            ));
+                                        }
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "перевод страниц".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Перевод страниц", |ui| {
                                         ui.label(
                                             egui::RichText::new("Язык перевода по умолчанию (пункт меню «Перевести на …»)")
@@ -7347,9 +7308,591 @@ fn draw_settings_page(
                                                 .color(theme::text_faint()),
                                         );
                                     });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 2 {
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "вкладки".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Вкладки", |ui| {
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Вкладки слева",
+                                            "Вертикальная панель как в Firefox",
+                                            browser.settings.vertical_tabs,
+                                        ) {
+                                            actions.push(Action::SetVerticalTabs(
+                                                !browser.settings.vertical_tabs,
+                                            ));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Ссылки в текущей вкладке",
+                                            "target=_blank и window.open не плодят вкладки",
+                                            browser.settings.open_new_in_current,
+                                        ) {
+                                            actions.push(Action::SetOpenNewInCurrent(
+                                                !browser.settings.open_new_in_current,
+                                            ));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Восстанавливать сессию",
+                                            "Открывать вкладки прошлого запуска",
+                                            browser.settings.restore_session,
+                                        ) {
+                                            actions.push(Action::SetRestoreSession(
+                                                !browser.settings.restore_session,
+                                            ));
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Группы вкладок")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        for group in browser.settings.tab_groups.clone() {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(format!("{} · {}", group.name, group.color))
+                                                        .font(theme::font(12.0))
+                                                        .color(theme::text()),
+                                                );
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if text_button(ui, "Удалить", 68.0) {
+                                                        actions.push(Action::RemoveTabGroup(group.name.clone()));
+                                                    }
+                                                    if text_button(
+                                                        ui,
+                                                        if group.collapsed { "Развернуть" } else { "Свернуть" },
+                                                        86.0,
+                                                    ) {
+                                                        actions.push(Action::SetTabGroupCollapsed {
+                                                            name: group.name.clone(),
+                                                            collapsed: !group.collapsed,
+                                                        });
+                                                    }
+                                                });
+                                            });
+                                        }
+                                        ui.horizontal(|ui| {
+                                            internal_input(ui, &mut browser.settings_tab_group_input, "Название группы", 140.0);
+                                            internal_input(ui, &mut browser.settings_tab_group_color_input, "#4da3ff", 80.0);
+                                            if text_button(ui, "Создать", 78.0)
+                                                && !browser.settings_tab_group_input.trim().is_empty()
+                                            {
+                                                actions.push(Action::AddTabGroup {
+                                                    name: browser.settings_tab_group_input.clone(),
+                                                    color: browser.settings_tab_group_color_input.clone(),
+                                                });
+                                                browser.settings_tab_group_input.clear();
+                                                browser.settings_tab_group_color_input.clear();
+                                            }
+                                        });
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "звук".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Звук", |ui| {
+                                        if let Some(value) = settings_slider_row(
+                                            ui,
+                                            "Громкость браузера",
+                                            browser.settings.volume,
+                                            Id::unique("waterwolf-settings-volume"),
+                                        ) {
+                                            actions.push(Action::SetVolume(value));
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Работает на YouTube, Shorts, TikTok и любых сайтах — общий ползунок в панели сверху.",
+                                            )
+                                            .font(theme::font(11.0))
+                                            .color(theme::text_muted()),
+                                        );
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "загрузки".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Загрузки", |ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Папка для скачиваемых файлов; пусто — системная «Загрузки».",
+                                            )
+                                            .font(theme::font(11.0))
+                                            .color(theme::text_muted()),
+                                        );
+                                        ui.add_space(5.0);
+                                        ui.horizontal(|ui| {
+                                            let buttons = if browser.settings.download_folder.is_empty() {
+                                                96.0
+                                            } else {
+                                                180.0
+                                            };
+                                            let edit_w = (ui.available_width() - buttons).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut browser.settings_download_input,
+                                                )
+                                                .font(theme::font(12.5))
+                                                .align(Align2::LEFT_CENTER)
+                                                .text_color(theme::text())
+                                                .hint_text("C:\\Users\\…\\Downloads")
+                                                .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                actions.push(Action::SetDownloadFolder(
+                                                    browser.settings_download_input.clone(),
+                                                ));
+                                            }
+                                            if !browser.settings.download_folder.is_empty()
+                                                && text_button(ui, "Сброс", 76.0)
+                                            {
+                                                browser.settings_download_input.clear();
+                                                actions.push(Action::SetDownloadFolder(String::new()));
+                                            }
+                                        });
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Спрашивать, куда сохранять",
+                                            "Показывать диалог выбора файла для каждой загрузки",
+                                            browser.settings.ask_where_to_save,
+                                        ) {
+                                            actions.push(Action::SetAskWhereToSave(
+                                                !browser.settings.ask_where_to_save,
+                                            ));
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Приостановить очередь", 180.0) {
+                                                actions.push(Action::PauseAllDownloads);
+                                            }
+                                            if text_button(ui, "Возобновить очередь", 180.0) {
+                                                actions.push(Action::ResumeAllDownloads);
+                                            }
+                                        });
+                                        ui.label(
+                                            egui::RichText::new("Расписание загрузок: не начинать новые загрузки раньше времени HH:MM (пусто — всегда)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 190.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_download_schedule_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .hint_text("09:00")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                let start = browser.settings_download_schedule_input.trim().to_owned();
+                                                actions.push(Action::SetDownloadSchedule {
+                                                    enabled: !start.is_empty(),
+                                                    start,
+                                                });
+                                            }
+                                            if !browser.settings.download_schedule_start.is_empty() && text_button(ui, "Сброс", 72.0) {
+                                                browser.settings_download_schedule_input.clear();
+                                                actions.push(Action::SetDownloadSchedule { enabled: false, start: String::new() });
+                                            }
+                                        });
+                                        ui.label(
+                                            egui::RichText::new("Автоматически открывать загрузки с MIME-типами (через запятую)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_download_mime_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .hint_text("application/pdf, image/png")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                actions.push(Action::SetDownloadMimeOpen(browser.settings_download_mime_input.clone()));
+                                            }
+                                        });
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "сочетания клавиш".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Сочетания клавиш", |ui| {
+                                        internal_muted(
+                                            ui,
+                                            "Нажмите «Изменить» и введите сочетание (например Ctrl+Shift+Y) или none, чтобы отключить действие.",
+                                        );
+                                        for action in crate::shortcuts::all_actions() {
+                                            let spec = crate::shortcuts::effective_spec(&browser.settings, action)
+                                                .unwrap_or_else(|| "не задано".to_owned());
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new(shortcut_label(action))
+                                                        .font(theme::font(12.0))
+                                                        .color(theme::text()),
+                                                );
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if text_button(ui, "Изменить", 74.0) {
+                                                        browser.shortcut_edit_action = Some(action.to_owned());
+                                                        browser.shortcut_edit_keys = spec.clone();
+                                                    }
+                                                    ui.label(
+                                                        egui::RichText::new(&spec)
+                                                            .font(theme::font(11.5))
+                                                            .color(theme::text_muted()),
+                                                    );
+                                                });
+                                            });
+                                            if browser.shortcut_edit_action.as_deref() == Some(action) {
+                                                ui.horizontal(|ui| {
+                                                    internal_input(ui, &mut browser.shortcut_edit_keys, "Ctrl+Shift+Y", 140.0);
+                                                    if text_button(ui, "Сохранить", 80.0) {
+                                                        actions.push(Action::SetShortcut {
+                                                            action: action.to_owned(),
+                                                            keys: browser.shortcut_edit_keys.clone(),
+                                                        });
+                                                    }
+                                                    if text_button(ui, "Отмена", 70.0) {
+                                                        browser.shortcut_edit_action = None;
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                        if text_button(ui, "Сбросить все сочетания", 200.0) {
+                                            actions.push(Action::ResetShortcuts);
+                                        }
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 0) || (!query_empty && "производительность".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Производительность", |ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Бюджет памяти: при превышении неактивные вкладки выгружаются из RAM и восстанавливаются при выборе.",
+                                            )
+                                            .font(theme::font(11.0))
+                                            .color(theme::text_muted()),
+                                        );
+                                        for (mb, name) in [
+                                            (384u32, "384 МБ"),
+                                            (512u32, "512 МБ (по умолчанию)"),
+                                            (768u32, "768 МБ"),
+                                            (1024u32, "1 ГБ"),
+                                            (2048u32, "2 ГБ"),
+                                            (0u32, "Без ограничения"),
+                                        ] {
+                                            if settings_radio_row(
+                                                ui,
+                                                name,
+                                                "",
+                                                browser.settings.memory_budget_mb == mb,
+                                            ) {
+                                                actions.push(Action::SetMemoryBudget(mb));
+                                            }
+                                        }
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 1) || (!query_empty && "домашняя страница".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Домашняя страница", |ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Кнопка «Домой» открывает этот адрес; пусто — стартовая Waterwolf.",
+                                            )
+                                            .font(theme::font(11.0))
+                                            .color(theme::text_muted()),
+                                        );
+                                        ui.add_space(5.0);
+                                        ui.horizontal(|ui| {
+                                            let buttons = if browser.settings.homepage.is_empty() {
+                                                96.0
+                                            } else {
+                                                180.0
+                                            };
+                                            let edit_w = (ui.available_width() - buttons).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut browser.settings_home_input,
+                                                )
+                                                .font(theme::font(12.5))
+                                                .align(Align2::LEFT_CENTER)
+                                                .text_color(theme::text())
+                                                .hint_text("https://…")
+                                                .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                actions.push(Action::SetHomepage(
+                                                    browser.settings_home_input.clone(),
+                                                ));
+                                            }
+                                            if !browser.settings.homepage.is_empty()
+                                                && text_button(ui, "Сброс", 76.0)
+                                            {
+                                                browser.settings_home_input.clear();
+                                                actions.push(Action::SetHomepage(String::new()));
+                                            }
+                                        });
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 1) || (!query_empty && "запуск и новая вкладка".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Запуск и новая вкладка", |ui| {
+                                        for (mode, name, detail) in [
+                                            ("restore", "Восстанавливать сессию", "открывать вкладки прошлого запуска"),
+                                            ("home", "Открывать домашнюю", "переходить на домашнюю страницу"),
+                                            ("start", "Стартовая страница", "новая вкладка Waterwolf"),
+                                        ] {
+                                            let selected = if browser.settings.startup_mode.is_empty() {
+                                                mode == "restore" && browser.settings.restore_session || mode == "start"
+                                            } else {
+                                                browser.settings.startup_mode == mode
+                                            };
+                                            if settings_radio_row(ui, name, detail, selected) {
+                                                actions.push(Action::SetStartupMode(mode.to_owned()));
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Адрес новой вкладки (пусто — стартовая Waterwolf)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_newtab_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .hint_text("https://…")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                actions.push(Action::SetNewtabUrl(
+                                                    browser.settings_newtab_input.clone(),
+                                                ));
+                                            }
+                                        });
+                                        ui.label(
+                                            egui::RichText::new("Обои стартовой страницы (путь к изображению; none — без обоев)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 190.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_wallpaper_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .hint_text(r"C:\Pictures\wallpaper.jpg")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Выбрать", 86.0) {
+                                                actions.push(Action::PickNewtabWallpaper);
+                                            }
+                                            if text_button(ui, "Применить", 86.0) {
+                                                actions.push(Action::SetNewtabWallpaper(
+                                                    browser.settings_wallpaper_input.clone(),
+                                                ));
+                                            }
+                                        });
+                                        ui.label(
+                                            egui::RichText::new("Автоматически открывать файлы после загрузки (расширения через запятую, например pdf,zip)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_auto_open_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .hint_text("pdf, zip")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                actions.push(Action::SetAutoOpenDownloads(
+                                                    browser.settings_auto_open_input.clone(),
+                                                ));
+                                            }
+                                        });
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 2) || (!query_empty && "поиск в интернете".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Поиск в интернете", |ui| {
+                                        for engine in crate::settings::SEARCH_ENGINES {
+                                            let selected =
+                                                browser.settings.search_template == engine.template;
+                                            if settings_radio_row(
+                                                ui,
+                                                engine.name,
+                                                engine.template,
+                                                selected,
+                                            ) {
+                                                actions.push(Action::SetSearchEngine {
+                                                    template: engine.template.to_owned(),
+                                                    name: engine.name.to_owned(),
+                                                });
+                                            }
+                                        }
+                                        let custom_selected = !crate::settings::SEARCH_ENGINES
+                                            .iter()
+                                            .any(|engine| {
+                                                engine.template == browser.settings.search_template
+                                            });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 104.0).max(120.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(
+                                                    &mut browser.settings_search_input,
+                                                )
+                                                .font(theme::font(12.5))
+                                                .align(Align2::LEFT_CENTER)
+                                                .text_color(theme::text())
+                                                .hint_text(if custom_selected {
+                                                    "Свой шаблон (активен)"
+                                                } else {
+                                                    "Свой шаблон с %s"
+                                                })
+                                                .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Применить", 90.0)
+                                                && !browser.settings_search_input.trim().is_empty()
+                                            {
+                                                actions.push(Action::SetSearchEngine {
+                                                    template: browser.settings_search_input.clone(),
+                                                    name: "поиск".to_owned(),
+                                                });
+                                            }
+                                        });
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 2) || (!query_empty && "поиск и омнибокс".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Поиск и омнибокс", |ui| {
+                                        let engines = browser.settings.custom_search_engines.clone();
+                                        ui.label(
+                                            egui::RichText::new("Дополнительные поисковики с ключевым словом (например @yt)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        for (index, engine) in engines.iter().enumerate() {
+                                            ui.horizontal(|ui| {
+                                                let keyword = if engine.keyword.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!("@{} ", engine.keyword)
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(format!("{}{}", keyword, engine.name))
+                                                        .font(theme::font(12.0))
+                                                        .color(theme::text()),
+                                                );
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if text_button(ui, "Удалить", 68.0) {
+                                                        actions.push(Action::RemoveCustomSearchEngine(index));
+                                                    }
+                                                    if text_button(ui, "Изменить", 72.0) {
+                                                        browser.settings_engine_edit_index = Some(index);
+                                                        browser.settings_engine_name_input = engine.name.clone();
+                                                        browser.settings_engine_keyword_input = engine.keyword.clone();
+                                                        browser.settings_engine_template_input = engine.template.clone();
+                                                        browser.settings_engine_suggest_input = engine.suggest_template.clone();
+                                                    }
+                                                });
+                                            });
+                                            if browser.settings_engine_edit_index == Some(index) {
+                                                ui.horizontal(|ui| {
+                                                    internal_input(ui, &mut browser.settings_engine_name_input, "Название", 100.0);
+                                                    internal_input(ui, &mut browser.settings_engine_keyword_input, "@yt", 56.0);
+                                                    internal_input(ui, &mut browser.settings_engine_template_input, "https://…?q=%s", 170.0);
+                                                });
+                                                ui.horizontal(|ui| {
+                                                    internal_input(ui, &mut browser.settings_engine_suggest_input, "URL подсказок с %s (необяз.)", 220.0);
+                                                    if text_button(ui, "Сохранить", 82.0) {
+                                                        actions.push(Action::UpdateCustomSearchEngine {
+                                                            index,
+                                                            name: browser.settings_engine_name_input.clone(),
+                                                            keyword: browser.settings_engine_keyword_input.clone(),
+                                                            template: browser.settings_engine_template_input.clone(),
+                                                            suggest_template: browser.settings_engine_suggest_input.clone(),
+                                                        });
+                                                    }
+                                                    if text_button(ui, "Отмена", 70.0) {
+                                                        browser.settings_engine_edit_index = None;
+                                                    }
+                                                });
+                                            }
+                                        }
+                                        ui.horizontal(|ui| {
+                                            internal_input(ui, &mut browser.settings_engine_name_input, "Название", 110.0);
+                                            internal_input(ui, &mut browser.settings_engine_keyword_input, "@yt", 56.0);
+                                            internal_input(ui, &mut browser.settings_engine_template_input, "https://…?q=%s", 180.0);
+                                            if text_button(ui, "Добавить", 78.0)
+                                                && !browser.settings_engine_template_input.trim().is_empty()
+                                            {
+                                                actions.push(Action::AddCustomSearchEngine {
+                                                    name: browser.settings_engine_name_input.clone(),
+                                                    keyword: browser.settings_engine_keyword_input.clone(),
+                                                    template: browser.settings_engine_template_input.clone(),
+                                                });
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            internal_input(ui, &mut browser.settings_opensearch_input, "URL OpenSearch XML", 230.0);
+                                            if text_button(ui, "Импорт OpenSearch", 140.0)
+                                                && !browser.settings_opensearch_input.trim().is_empty()
+                                            {
+                                                actions.push(Action::ImportOpenSearch(browser.settings_opensearch_input.clone()));
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Поиск в приватных вкладках (шаблон с %s; пусто — обычный поиск)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_private_search_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .hint_text("https://duckduckgo.com/?q=%s")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                let template = browser.settings_private_search_input.trim().to_owned();
+                                                let name = if template.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    "Приватный поиск".to_owned()
+                                                };
+                                                actions.push(Action::SetPrivateSearch { template, name });
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Подсказки поиска",
+                                            "Запрашивать подсказки у поисковой системы (учитывается suggest_template своих поисковиков)",
+                                            browser.settings.search_suggestions_enabled,
+                                        ) {
+                                            actions.push(Action::SetSearchSuggestions(!browser.settings.search_suggestions_enabled));
+                                        }
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 3) || (!query_empty && "приватность и защита".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Приватность и защита", |ui| {
                                         if settings_toggle_row(
                                             ui,
@@ -7490,810 +8033,10 @@ fn draw_settings_page(
                                             );
                                         }
                                     });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 3 {
-                                    settings_card(ui, "Пароли", |ui| {
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Менеджер паролей",
-                                            &format!("Зашифрованное хранилище passwords.dat ({}), автозаполнение и сохранение входов", vault_encryption_name()),
-                                            browser.settings.password_manager_enabled,
-                                        ) {
-                                            actions.push(Action::SetPasswordManagerEnabled(
-                                                !browser.settings.password_manager_enabled,
-                                            ));
-                                        }
-                                        if settings_action_row(
-                                            ui,
-                                            "Сохранённые пароли",
-                                            &format!("{} шт.", browser.passwords.entries.len()),
-                                            "Открыть",
-                                            78.0,
-                                        ) {
-                                            actions.push(Action::OpenPasswords);
-                                        }
-                                        ui.label(
-                                            egui::RichText::new("API-ключ HaveIBeenPwned для проверки email")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_hibp_key_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .password(true)
-                                                    .hint_text("hibp-api-key")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                actions.push(Action::SetHibpKey(browser.settings_hibp_key_input.clone()));
-                                            }
-                                        });
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Пароли шифруются средствами системы (Windows DPAPI / macOS Keychain + AES-256-GCM). В приватных вкладках не сохраняются.",
-                                            )
-                                            .font(theme::font(10.5))
-                                            .color(theme::text_faint()),
-                                        );
-                                    });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Пользовательские скрипты", |ui| {
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Загружать пользовательские скрипты",
-                                            &format!("Файлы .user.js / .js из {}\\userscripts с @match и @run-at", profile_hint()),
-                                            browser.settings.user_scripts_enabled,
-                                        ) {
-                                            actions.push(Action::SetUserScriptsEnabled(
-                                                !browser.settings.user_scripts_enabled,
-                                            ));
-                                        }
-                                        let scripts = crate::userscripts::load_scripts();
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Автообновление скриптов и стилей",
-                                            "Раз в сутки проверять @updateURL/@downloadURL",
-                                            browser.settings.userscripts_auto_update,
-                                        ) {
-                                            browser.settings.userscripts_auto_update = !browser.settings.userscripts_auto_update;
-                                            browser.settings.save();
-                                        }
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Найдено скриптов: {}",
-                                                scripts.len()
-                                            ))
-                                            .font(theme::font(11.0))
-                                            .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Проверить обновления", 160.0) {
-                                                actions.push(Action::CheckUserScriptUpdates);
-                                            }
-                                            if text_button(ui, "Открыть папку", 130.0) {
-                                                actions.push(Action::OpenUserScriptsFolder);
-                                            }
-                                            if text_button(ui, "Перезагрузить", 130.0) {
-                                                actions.push(Action::ReloadUserScripts);
-                                            }
-                                            if text_button(ui, "Скрипты и стили", 140.0) {
-                                                actions.push(Action::OpenUserscriptsPage);
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Папка стилей", 130.0) {
-                                                actions.push(Action::OpenUserstylesFolder);
-                                            }
-                                            if text_button(ui, "Перезагрузить стили", 150.0) {
-                                                actions.push(Action::ReloadUserstyles);
-                                            }
-                                        });
-                                        if !browser.userscript_status.is_empty() {
-                                            ui.label(
-                                                egui::RichText::new(&browser.userscript_status)
-                                                    .font(theme::font(11.0))
-                                                    .color(theme::text_muted()),
-                                            );
-                                        }
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 4 {
-                                    settings_card(ui, "Запуск и новая вкладка", |ui| {
-                                        for (mode, name, detail) in [
-                                            ("restore", "Восстанавливать сессию", "открывать вкладки прошлого запуска"),
-                                            ("home", "Открывать домашнюю", "переходить на домашнюю страницу"),
-                                            ("start", "Стартовая страница", "новая вкладка Waterwolf"),
-                                        ] {
-                                            let selected = if browser.settings.startup_mode.is_empty() {
-                                                mode == "restore" && browser.settings.restore_session || mode == "start"
-                                            } else {
-                                                browser.settings.startup_mode == mode
-                                            };
-                                            if settings_radio_row(ui, name, detail, selected) {
-                                                actions.push(Action::SetStartupMode(mode.to_owned()));
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new("Адрес новой вкладки (пусто — стартовая Waterwolf)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_newtab_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .hint_text("https://…")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                actions.push(Action::SetNewtabUrl(
-                                                    browser.settings_newtab_input.clone(),
-                                                ));
-                                            }
-                                        });
-                                        ui.label(
-                                            egui::RichText::new("Обои стартовой страницы (путь к изображению; none — без обоев)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 190.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_wallpaper_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .hint_text(r"C:\Pictures\wallpaper.jpg")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Выбрать", 86.0) {
-                                                actions.push(Action::PickNewtabWallpaper);
-                                            }
-                                            if text_button(ui, "Применить", 86.0) {
-                                                actions.push(Action::SetNewtabWallpaper(
-                                                    browser.settings_wallpaper_input.clone(),
-                                                ));
-                                            }
-                                        });
-                                        ui.label(
-                                            egui::RichText::new("Автоматически открывать файлы после загрузки (расширения через запятую, например pdf,zip)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_auto_open_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .hint_text("pdf, zip")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                actions.push(Action::SetAutoOpenDownloads(
-                                                    browser.settings_auto_open_input.clone(),
-                                                ));
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Звук", |ui| {
-                                        if let Some(value) = settings_slider_row(
-                                            ui,
-                                            "Громкость браузера",
-                                            browser.settings.volume,
-                                            Id::unique("waterwolf-settings-volume"),
-                                        ) {
-                                            actions.push(Action::SetVolume(value));
-                                        }
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Работает на YouTube, Shorts, TikTok и любых сайтах — общий ползунок в панели сверху.",
-                                            )
-                                            .font(theme::font(11.0))
-                                            .color(theme::text_muted()),
-                                        );
-                                    });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Загрузки", |ui| {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Папка для скачиваемых файлов; пусто — системная «Загрузки».",
-                                            )
-                                            .font(theme::font(11.0))
-                                            .color(theme::text_muted()),
-                                        );
-                                        ui.add_space(5.0);
-                                        ui.horizontal(|ui| {
-                                            let buttons = if browser.settings.download_folder.is_empty() {
-                                                96.0
-                                            } else {
-                                                180.0
-                                            };
-                                            let edit_w = (ui.available_width() - buttons).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut browser.settings_download_input,
-                                                )
-                                                .font(theme::font(12.5))
-                                                .align(Align2::LEFT_CENTER)
-                                                .text_color(theme::text())
-                                                .hint_text("C:\\Users\\…\\Downloads")
-                                                .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                actions.push(Action::SetDownloadFolder(
-                                                    browser.settings_download_input.clone(),
-                                                ));
-                                            }
-                                            if !browser.settings.download_folder.is_empty()
-                                                && text_button(ui, "Сброс", 76.0)
-                                            {
-                                                browser.settings_download_input.clear();
-                                                actions.push(Action::SetDownloadFolder(String::new()));
-                                            }
-                                        });
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Спрашивать, куда сохранять",
-                                            "Показывать диалог выбора файла для каждой загрузки",
-                                            browser.settings.ask_where_to_save,
-                                        ) {
-                                            actions.push(Action::SetAskWhereToSave(
-                                                !browser.settings.ask_where_to_save,
-                                            ));
-                                        }
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Приостановить очередь", 180.0) {
-                                                actions.push(Action::PauseAllDownloads);
-                                            }
-                                            if text_button(ui, "Возобновить очередь", 180.0) {
-                                                actions.push(Action::ResumeAllDownloads);
-                                            }
-                                        });
-                                        ui.label(
-                                            egui::RichText::new("Расписание загрузок: не начинать новые загрузки раньше времени HH:MM (пусто — всегда)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 190.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_download_schedule_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .hint_text("09:00")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                let start = browser.settings_download_schedule_input.trim().to_owned();
-                                                actions.push(Action::SetDownloadSchedule {
-                                                    enabled: !start.is_empty(),
-                                                    start,
-                                                });
-                                            }
-                                            if !browser.settings.download_schedule_start.is_empty() && text_button(ui, "Сброс", 72.0) {
-                                                browser.settings_download_schedule_input.clear();
-                                                actions.push(Action::SetDownloadSchedule { enabled: false, start: String::new() });
-                                            }
-                                        });
-                                        ui.label(
-                                            egui::RichText::new("Автоматически открывать загрузки с MIME-типами (через запятую)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_download_mime_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .hint_text("application/pdf, image/png")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                actions.push(Action::SetDownloadMimeOpen(browser.settings_download_mime_input.clone()));
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 5 {
-                                    let history_count = browser.store.history.len();
-                                    let bookmarks_count = browser.store.bookmarks.len();
-                                    let downloads_count = browser.store.downloads.len();
-                                    settings_card(ui, "Данные и история", |ui| {
-                                        if settings_action_row(
-                                            ui,
-                                            "Быстрые ссылки",
-                                            &format!("{} шт.", browser.store.quick_links.len()),
-                                            "Изменить",
-                                            86.0,
-                                        ) {
-                                            actions.push(Action::OpenQuickLinksEditor);
-                                        }
-                                        if settings_action_row(
-                                            ui,
-                                            "История",
-                                            &format!("{history_count} записей"),
-                                            "Открыть",
-                                            78.0,
-                                        ) {
-                                            actions.push(Action::OpenHistory);
-                                        }
-                                        if settings_action_row(
-                                            ui,
-                                            "Закладки",
-                                            &format!("{bookmarks_count} шт."),
-                                            "Открыть",
-                                            78.0,
-                                        ) {
-                                            actions.push(Action::OpenBookmarks);
-                                        }
-                                        if settings_action_row(
-                                            ui,
-                                            "Загрузки",
-                                            &format!("{downloads_count} шт."),
-                                            "Открыть",
-                                            78.0,
-                                        ) {
-                                            actions.push(Action::OpenDownloads);
-                                        }
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new("Срок хранения истории")
-                                                .font(theme::font(12.0))
-                                                .color(theme::text_muted()),
-                                        );
-                                        for days in crate::settings::HISTORY_RETENTIONS {
-                                            let name = if days == 0 {
-                                                "Бессрочно".to_owned()
-                                            } else {
-                                                format!("{days} дн.")
-                                            };
-                                            if settings_radio_row(
-                                                ui,
-                                                &name,
-                                                "",
-                                                browser.settings.history_retention_days == days,
-                                            ) {
-                                                actions.push(Action::SetHistoryRetention(days));
-                                            }
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Очищать историю при выходе",
-                                            "Удалять историю посещений при закрытии браузера",
-                                            browser.settings.clear_history_on_exit,
-                                        ) {
-                                            actions.push(Action::SetClearHistoryOnExit(
-                                                !browser.settings.clear_history_on_exit,
-                                            ));
-                                        }
-                                        ui.add_space(4.0);
-                                        if settings_action_row(
-                                            ui,
-                                            "Очистить историю",
-                                            "",
-                                            "Очистить",
-                                            86.0,
-                                        ) {
-                                            actions.push(Action::ClearHistory);
-                                        }
-                                    });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Профили", |ui| {
-                                        let active = crate::app::active_profile_name();
-                                        let profiles = crate::profiles::list();
-                                        internal_muted(
-                                            ui,
-                                            "Каждый профиль хранит свою историю, закладки, пароли и входы. Переключение открывает новый профиль в отдельном окне.",
-                                        );
-                                        for name in &profiles {
-                                            ui.horizontal(|ui| {
-                                                let label = crate::profiles::display_name(name);
-                                                let marker = if *name == active { " (открыт)" } else { "" };
-                                                ui.label(
-                                                    egui::RichText::new(format!("{label}{marker}"))
-                                                        .font(theme::font(12.5))
-                                                        .color(theme::text()),
-                                                );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if *name != active {
-                                                        if text_button(ui, "Удалить", 72.0) && *name != "default" && *name != "guest" {
-                                                            actions.push(Action::DeleteProfile(name.clone()));
-                                                        }
-                                                        if text_button(ui, "Окно", 62.0) {
-                                                            actions.push(Action::OpenProfileWindow(name.clone()));
-                                                        }
-                                                        if text_button(ui, "Сменить", 72.0) {
-                                                            actions.push(Action::SwitchProfile(name.clone()));
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                        }
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new("Имя и цвет текущего профиля")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            internal_input(ui, &mut browser.profile_display_input, "Отображаемое имя", 150.0);
-                                            internal_input(ui, &mut browser.profile_color_input, "#4da3ff", 86.0);
-                                            if text_button(ui, "Сохранить", 82.0) {
-                                                let meta = crate::profiles::meta(&active);
-                                                actions.push(Action::SaveProfileMeta {
-                                                    name: active.clone(),
-                                                    display_name: browser.profile_display_input.clone(),
-                                                    color: browser.profile_color_input.clone(),
-                                                    avatar: meta.avatar.clone(),
-                                                });
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Экспорт профиля…", 150.0) {
-                                                actions.push(Action::ExportProfile(active.clone()));
-                                            }
-                                            if text_button(ui, "Импорт профиля…", 150.0) {
-                                                actions.push(Action::ImportProfile {
-                                                    name: browser.profile_import_name.clone(),
-                                                });
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-                                        ui.horizontal(|ui| {
-                                            internal_input(ui, &mut browser.settings_profile_new_name, "Имя нового профиля", 190.0);
-                                            if text_button(ui, "Создать профиль", 140.0)
-                                                && !browser.settings_profile_new_name.trim().is_empty()
-                                            {
-                                                actions.push(Action::CreateProfile(
-                                                    browser.settings_profile_new_name.clone(),
-                                                ));
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Новое окно", 110.0) {
-                                                actions.push(Action::NewWindow);
-                                            }
-                                            if text_button(ui, "Приватное окно", 130.0) {
-                                                actions.push(Action::NewPrivateWindow);
-                                            }
-                                            if text_button(ui, "Окно гостя", 110.0) {
-                                                actions.push(Action::NewGuestWindow);
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Создать приложение из вкладки", 250.0) {
-                                                if let Some(tab) = browser.active_tab() {
-                                                    if let Some(url) = tab.url.as_ref() {
-                                                        if url.scheme() == "http" || url.scheme() == "https" {
-                                                            actions.push(Action::InstallSiteApp {
-                                                                url: url.to_string(),
-                                                                title: tab.title.clone(),
-                                                            });
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 6 {
-                                    settings_card(ui, "О браузере", |ui| {
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Waterwolf {} · движок {}",
-                                                crate::VERSION,
-                                                engine_name()
-                                            ))
-                                            .font(theme::font(12.5))
-                                            .color(theme::text_muted()),
-                                        );
-                                        ui.label(
-                                            egui::RichText::new(
-                                                format!("Оболочка на Rust + egui. Профиль: {}", profile_hint()),
-                                            )
-                                            .font(theme::font(11.0))
-                                            .color(theme::text_faint()),
-                                        );
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Проверять обновления",
-                                            "Автоматически проверять GitHub Releases раз в сутки",
-                                            browser.settings.update_check_enabled,
-                                        ) {
-                                            actions.push(Action::SetUpdateCheckEnabled(
-                                                !browser.settings.update_check_enabled,
-                                            ));
-                                        }
-                                        if settings_action_row(
-                                            ui,
-                                            "Обновления",
-                                            if browser.update_checking {
-                                                "проверка…"
-                                            } else if browser.update_status.is_empty() {
-                                                "не проверялось"
-                                            } else {
-                                                browser.update_status.as_str()
-                                            },
-                                            "Проверить",
-                                            86.0,
-                                        ) {
-                                            actions.push(Action::CheckUpdates);
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Автоматически скачивать обновления",
-                                            "При наличии новой версии установщик скачивается в папку загрузок",
-                                            browser.settings.auto_update,
-                                        ) {
-                                            actions.push(Action::SetAutoUpdate(!browser.settings.auto_update));
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Автоматически устанавливать обновления",
-                                            "Запускать скачанный установщик после проверки SHA-256",
-                                            browser.settings.auto_update_install,
-                                        ) {
-                                            actions.push(Action::SetAutoUpdateInstall(!browser.settings.auto_update_install));
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Проверять контрольную сумму обновлений",
-                                            "Сверять SHA-256 установщика с digest из GitHub Releases",
-                                            browser.settings.update_verify_checksum,
-                                        ) {
-                                            browser.settings.update_verify_checksum = !browser.settings.update_verify_checksum;
-                                            browser.settings.save();
-                                        }
-                                        if let Some(info) = browser.update_info.clone() {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "Доступна версия {} — скачайте установщик и запустите его.",
-                                                    info.version
-                                                ))
-                                                .font(theme::font(11.5))
-                                                .color(theme::accent()),
-                                            );
-                                            ui.horizontal(|ui| {
-                                                if text_button(ui, "Скачать установщик", 170.0) {
-                                                    actions.push(Action::DownloadUpdate);
-                                                }
-                                                if text_button(ui, "Открыть релиз", 130.0) {
-                                                    actions.push(Action::OpenReleasePage);
-                                                }
-                                            });
-                                        }
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new("Порт удалённой отладки (0 — выключено, применится после перезапуска)")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        ui.horizontal(|ui| {
-                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(&mut browser.settings_remote_debug_input)
-                                                    .font(theme::font(12.5))
-                                                    .text_color(theme::text())
-                                                    .hint_text("9222")
-                                                    .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                let port = browser.settings_remote_debug_input.trim().parse::<u16>().unwrap_or(0);
-                                                actions.push(Action::SetRemoteDebuggingPort(port));
-                                            }
-                                        });
-                                        if !browser.settings_status_extra.is_empty() {
-                                            internal_muted(ui, &browser.settings_status_extra);
-                                        }
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Настройки приложений по умолчанию", 250.0) {
-                                                actions.push(Action::OpenDefaultApps);
-                                            }
-                                        });
-                                        ui.horizontal(|ui| {
-                                            if text_button(ui, "Сделать Waterwolf браузером по умолчанию", 300.0) {
-                                                actions.push(Action::SetDefaultBrowser);
-                                            }
-                                        });
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Cookies и localStorage из Firefox переносятся автоматически; история и закладки — скриптом tools/import-firefox.py",
-                                            )
-                                            .font(theme::font(11.0))
-                                            .color(theme::text_faint()),
-                                        );
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                            });
-                            ui.add_space(col_gap);
-                            ui.vertical(|ui| {
-                                ui.set_width(col_w);
-                                if active_tab == 0 {
-                                    settings_card(ui, "Домашняя страница", |ui| {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Кнопка «Домой» открывает этот адрес; пусто — стартовая Waterwolf.",
-                                            )
-                                            .font(theme::font(11.0))
-                                            .color(theme::text_muted()),
-                                        );
-                                        ui.add_space(5.0);
-                                        ui.horizontal(|ui| {
-                                            let buttons = if browser.settings.homepage.is_empty() {
-                                                96.0
-                                            } else {
-                                                180.0
-                                            };
-                                            let edit_w = (ui.available_width() - buttons).max(100.0);
-                                            ui.add(
-                                                egui::TextEdit::singleline(
-                                                    &mut browser.settings_home_input,
-                                                )
-                                                .font(theme::font(12.5))
-                                                .align(Align2::LEFT_CENTER)
-                                                .text_color(theme::text())
-                                                .hint_text("https://…")
-                                                .desired_width(edit_w),
-                                            );
-                                            if text_button(ui, "Сохранить", 86.0) {
-                                                actions.push(Action::SetHomepage(
-                                                    browser.settings_home_input.clone(),
-                                                ));
-                                            }
-                                            if !browser.settings.homepage.is_empty()
-                                                && text_button(ui, "Сброс", 76.0)
-                                            {
-                                                browser.settings_home_input.clear();
-                                                actions.push(Action::SetHomepage(String::new()));
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 1 {
-                                    settings_card(ui, "Страница", |ui| {
-                                        if let Some(value) = settings_zoom_row(
-                                            ui,
-                                            "Масштаб по умолчанию",
-                                            browser.settings.default_zoom,
-                                            Id::unique("waterwolf-settings-zoom"),
-                                        ) {
-                                            actions.push(Action::SetDefaultZoom(value));
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "JavaScript",
-                                            "Скрипты на страницах; изменение применится после перезагрузки",
-                                            browser.settings.javascript_enabled,
-                                        ) {
-                                            actions.push(Action::SetJavascriptEnabled(
-                                                !browser.settings.javascript_enabled,
-                                            ));
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Контекстное меню страниц",
-                                            "Стандартное меню Chromium по правому клику",
-                                            browser.settings.context_menu_enabled,
-                                        ) {
-                                            actions.push(Action::SetContextMenuEnabled(
-                                                !browser.settings.context_menu_enabled,
-                                            ));
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Автозаполнение форм",
-                                            "Подсказки имён, адресов, email и телефонов",
-                                            browser.settings.autofill_enabled,
-                                        ) {
-                                            actions.push(Action::SetAutofillEnabled(
-                                                !browser.settings.autofill_enabled,
-                                            ));
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Сохранять пароли",
-                                            "Предлагать сохранить пароль в WebView2",
-                                            browser.settings.password_save,
-                                        ) {
-                                            actions.push(Action::SetPasswordSave(
-                                                !browser.settings.password_save,
-                                            ));
-                                        }
-                                    });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Шрифты и язык страниц", |ui| {
-                                        ui.label(
-                                            egui::RichText::new("Шрифт страниц")
-                                                .font(theme::font(12.0))
-                                                .color(theme::text_muted()),
-                                        );
-                                        for (code, name) in crate::settings::PAGE_FONTS {
-                                            if settings_radio_row(
-                                                ui,
-                                                name,
-                                                "",
-                                                browser.settings.page_font == code,
-                                            ) {
-                                                actions.push(Action::SetPageFont(code.to_owned()));
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new("Базовый размер шрифта")
-                                                .font(theme::font(12.0))
-                                                .color(theme::text_muted()),
-                                        );
-                                        for (size, name) in [
-                                            (0u32, "Как на сайте"),
-                                            (14u32, "14 px"),
-                                            (16u32, "16 px"),
-                                            (18u32, "18 px"),
-                                            (20u32, "20 px"),
-                                        ] {
-                                            if settings_radio_row(
-                                                ui,
-                                                name,
-                                                "",
-                                                browser.settings.page_font_size == size,
-                                            ) {
-                                                actions.push(Action::SetPageFontSize(size));
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new("Язык страниц (Accept-Language)")
-                                                .font(theme::font(12.0))
-                                                .color(theme::text_muted()),
-                                        );
-                                        for (code, name) in crate::settings::PAGE_LANGUAGES {
-                                            if settings_radio_row(
-                                                ui,
-                                                name,
-                                                code,
-                                                browser.settings.page_language == code,
-                                            ) {
-                                                actions.push(Action::SetPageLanguage(code.to_owned()));
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Тёмная тема для сайтов",
-                                            "Принудительно затемнять страницы без своей тёмной темы",
-                                            browser.settings.force_dark_mode,
-                                        ) {
-                                            actions.push(Action::SetForceDarkMode(
-                                                !browser.settings.force_dark_mode,
-                                            ));
-                                        }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Проверка орфографии",
-                                            "Включает spellcheck в полях ввода (IME работает нативно в WebView2)",
-                                            browser.settings.spellcheck_enabled,
-                                        ) {
-                                            actions.push(Action::SetSpellcheckEnabled(
-                                                !browser.settings.spellcheck_enabled,
-                                            ));
-                                        }
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 2 {
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 3) || (!query_empty && "сеть и приватность".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Сеть и приватность", |ui| {
                                         if settings_toggle_row(
                                             ui,
@@ -8553,9 +8296,61 @@ fn draw_settings_page(
                                             }
                                         });
                                     });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 3 {
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 4) || (!query_empty && "пароли".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Пароли", |ui| {
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Менеджер паролей",
+                                            &format!("Зашифрованное хранилище passwords.dat ({}), автозаполнение и сохранение входов", vault_encryption_name()),
+                                            browser.settings.password_manager_enabled,
+                                        ) {
+                                            actions.push(Action::SetPasswordManagerEnabled(
+                                                !browser.settings.password_manager_enabled,
+                                            ));
+                                        }
+                                        if settings_action_row(
+                                            ui,
+                                            "Сохранённые пароли",
+                                            &format!("{} шт.", browser.passwords.entries.len()),
+                                            "Открыть",
+                                            78.0,
+                                        ) {
+                                            actions.push(Action::OpenPasswords);
+                                        }
+                                        ui.label(
+                                            egui::RichText::new("API-ключ HaveIBeenPwned для проверки email")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_hibp_key_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .password(true)
+                                                    .hint_text("hibp-api-key")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                actions.push(Action::SetHibpKey(browser.settings_hibp_key_input.clone()));
+                                            }
+                                        });
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Пароли шифруются средствами системы (Windows DPAPI / macOS Keychain + AES-256-GCM). В приватных вкладках не сохраняются.",
+                                            )
+                                            .font(theme::font(10.5))
+                                            .color(theme::text_faint()),
+                                        );
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 4) || (!query_empty && "расширения".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Расширения", |ui| {
                                         if settings_toggle_row(
                                             ui,
@@ -8598,162 +8393,260 @@ fn draw_settings_page(
                                             }
                                         });
                                     });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Вкладки", |ui| {
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 4) || (!query_empty && "пользовательские скрипты".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Пользовательские скрипты", |ui| {
                                         if settings_toggle_row(
                                             ui,
-                                            "Вкладки слева",
-                                            "Вертикальная панель как в Firefox",
-                                            browser.settings.vertical_tabs,
+                                            "Загружать пользовательские скрипты",
+                                            &format!("Файлы .user.js / .js из {}\\userscripts с @match и @run-at", profile_hint()),
+                                            browser.settings.user_scripts_enabled,
                                         ) {
-                                            actions.push(Action::SetVerticalTabs(
-                                                !browser.settings.vertical_tabs,
+                                            actions.push(Action::SetUserScriptsEnabled(
+                                                !browser.settings.user_scripts_enabled,
                                             ));
                                         }
+                                        let scripts = crate::userscripts::load_scripts();
                                         if settings_toggle_row(
                                             ui,
-                                            "Ссылки в текущей вкладке",
-                                            "target=_blank и window.open не плодят вкладки",
-                                            browser.settings.open_new_in_current,
+                                            "Автообновление скриптов и стилей",
+                                            "Раз в сутки проверять @updateURL/@downloadURL",
+                                            browser.settings.userscripts_auto_update,
                                         ) {
-                                            actions.push(Action::SetOpenNewInCurrent(
-                                                !browser.settings.open_new_in_current,
-                                            ));
+                                            browser.settings.userscripts_auto_update = !browser.settings.userscripts_auto_update;
+                                            browser.settings.save();
                                         }
-                                        if settings_toggle_row(
-                                            ui,
-                                            "Восстанавливать сессию",
-                                            "Открывать вкладки прошлого запуска",
-                                            browser.settings.restore_session,
-                                        ) {
-                                            actions.push(Action::SetRestoreSession(
-                                                !browser.settings.restore_session,
-                                            ));
-                                        }
-                                        ui.add_space(4.0);
                                         ui.label(
-                                            egui::RichText::new("Группы вкладок")
-                                                .font(theme::font(11.5))
-                                                .color(theme::text_muted()),
-                                        );
-                                        for group in browser.settings.tab_groups.clone() {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new(format!("{} · {}", group.name, group.color))
-                                                        .font(theme::font(12.0))
-                                                        .color(theme::text()),
-                                                );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if text_button(ui, "Удалить", 68.0) {
-                                                        actions.push(Action::RemoveTabGroup(group.name.clone()));
-                                                    }
-                                                    if text_button(
-                                                        ui,
-                                                        if group.collapsed { "Развернуть" } else { "Свернуть" },
-                                                        86.0,
-                                                    ) {
-                                                        actions.push(Action::SetTabGroupCollapsed {
-                                                            name: group.name.clone(),
-                                                            collapsed: !group.collapsed,
-                                                        });
-                                                    }
-                                                });
-                                            });
-                                        }
-                                        ui.horizontal(|ui| {
-                                            internal_input(ui, &mut browser.settings_tab_group_input, "Название группы", 140.0);
-                                            internal_input(ui, &mut browser.settings_tab_group_color_input, "#4da3ff", 80.0);
-                                            if text_button(ui, "Создать", 78.0)
-                                                && !browser.settings_tab_group_input.trim().is_empty()
-                                            {
-                                                actions.push(Action::AddTabGroup {
-                                                    name: browser.settings_tab_group_input.clone(),
-                                                    color: browser.settings_tab_group_color_input.clone(),
-                                                });
-                                                browser.settings_tab_group_input.clear();
-                                                browser.settings_tab_group_color_input.clear();
-                                            }
-                                        });
-                                    });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 4 {
-                                    settings_card(ui, "Сочетания клавиш", |ui| {
-                                        internal_muted(
-                                            ui,
-                                            "Нажмите «Изменить» и введите сочетание (например Ctrl+Shift+Y) или none, чтобы отключить действие.",
-                                        );
-                                        for action in crate::shortcuts::all_actions() {
-                                            let spec = crate::shortcuts::effective_spec(&browser.settings, action)
-                                                .unwrap_or_else(|| "не задано".to_owned());
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    egui::RichText::new(shortcut_label(action))
-                                                        .font(theme::font(12.0))
-                                                        .color(theme::text()),
-                                                );
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if text_button(ui, "Изменить", 74.0) {
-                                                        browser.shortcut_edit_action = Some(action.to_owned());
-                                                        browser.shortcut_edit_keys = spec.clone();
-                                                    }
-                                                    ui.label(
-                                                        egui::RichText::new(&spec)
-                                                            .font(theme::font(11.5))
-                                                            .color(theme::text_muted()),
-                                                    );
-                                                });
-                                            });
-                                            if browser.shortcut_edit_action.as_deref() == Some(action) {
-                                                ui.horizontal(|ui| {
-                                                    internal_input(ui, &mut browser.shortcut_edit_keys, "Ctrl+Shift+Y", 140.0);
-                                                    if text_button(ui, "Сохранить", 80.0) {
-                                                        actions.push(Action::SetShortcut {
-                                                            action: action.to_owned(),
-                                                            keys: browser.shortcut_edit_keys.clone(),
-                                                        });
-                                                    }
-                                                    if text_button(ui, "Отмена", 70.0) {
-                                                        browser.shortcut_edit_action = None;
-                                                    }
-                                                });
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                        if text_button(ui, "Сбросить все сочетания", 200.0) {
-                                            actions.push(Action::ResetShortcuts);
-                                        }
-                                    });
-                                    ui.add_space(10.0);
-                                    settings_card(ui, "Производительность", |ui| {
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Бюджет памяти: при превышении неактивные вкладки выгружаются из RAM и восстанавливаются при выборе.",
-                                            )
+                                            egui::RichText::new(format!(
+                                                "Найдено скриптов: {}",
+                                                scripts.len()
+                                            ))
                                             .font(theme::font(11.0))
                                             .color(theme::text_muted()),
                                         );
-                                        for (mb, name) in [
-                                            (384u32, "384 МБ"),
-                                            (512u32, "512 МБ (по умолчанию)"),
-                                            (768u32, "768 МБ"),
-                                            (1024u32, "1 ГБ"),
-                                            (2048u32, "2 ГБ"),
-                                            (0u32, "Без ограничения"),
-                                        ] {
-                                            if settings_radio_row(
-                                                ui,
-                                                name,
-                                                "",
-                                                browser.settings.memory_budget_mb == mb,
-                                            ) {
-                                                actions.push(Action::SetMemoryBudget(mb));
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Проверить обновления", 160.0) {
+                                                actions.push(Action::CheckUserScriptUpdates);
                                             }
+                                            if text_button(ui, "Открыть папку", 130.0) {
+                                                actions.push(Action::OpenUserScriptsFolder);
+                                            }
+                                            if text_button(ui, "Перезагрузить", 130.0) {
+                                                actions.push(Action::ReloadUserScripts);
+                                            }
+                                            if text_button(ui, "Скрипты и стили", 140.0) {
+                                                actions.push(Action::OpenUserscriptsPage);
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Папка стилей", 130.0) {
+                                                actions.push(Action::OpenUserstylesFolder);
+                                            }
+                                            if text_button(ui, "Перезагрузить стили", 150.0) {
+                                                actions.push(Action::ReloadUserstyles);
+                                            }
+                                        });
+                                        if !browser.userscript_status.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(&browser.userscript_status)
+                                                    .font(theme::font(11.0))
+                                                    .color(theme::text_muted()),
+                                            );
                                         }
                                     });
-                                    ui.add_space(10.0);
-                                }
-                                if active_tab == 5 {
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 5) || (!query_empty && "данные и история".contains(query.as_str())) {
+                        any_shown = true;
+                                    let history_count = browser.store.history.len();
+                                    let bookmarks_count = browser.store.bookmarks.len();
+                                    let downloads_count = browser.store.downloads.len();
+                                    settings_card(ui, "Данные и история", |ui| {
+                                        if settings_action_row(
+                                            ui,
+                                            "Быстрые ссылки",
+                                            &format!("{} шт.", browser.store.quick_links.len()),
+                                            "Изменить",
+                                            86.0,
+                                        ) {
+                                            actions.push(Action::OpenQuickLinksEditor);
+                                        }
+                                        if settings_action_row(
+                                            ui,
+                                            "История",
+                                            &format!("{history_count} записей"),
+                                            "Открыть",
+                                            78.0,
+                                        ) {
+                                            actions.push(Action::OpenHistory);
+                                        }
+                                        if settings_action_row(
+                                            ui,
+                                            "Закладки",
+                                            &format!("{bookmarks_count} шт."),
+                                            "Открыть",
+                                            78.0,
+                                        ) {
+                                            actions.push(Action::OpenBookmarks);
+                                        }
+                                        if settings_action_row(
+                                            ui,
+                                            "Загрузки",
+                                            &format!("{downloads_count} шт."),
+                                            "Открыть",
+                                            78.0,
+                                        ) {
+                                            actions.push(Action::OpenDownloads);
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Срок хранения истории")
+                                                .font(theme::font(12.0))
+                                                .color(theme::text_muted()),
+                                        );
+                                        for days in crate::settings::HISTORY_RETENTIONS {
+                                            let name = if days == 0 {
+                                                "Бессрочно".to_owned()
+                                            } else {
+                                                format!("{days} дн.")
+                                            };
+                                            if settings_radio_row(
+                                                ui,
+                                                &name,
+                                                "",
+                                                browser.settings.history_retention_days == days,
+                                            ) {
+                                                actions.push(Action::SetHistoryRetention(days));
+                                            }
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Очищать историю при выходе",
+                                            "Удалять историю посещений при закрытии браузера",
+                                            browser.settings.clear_history_on_exit,
+                                        ) {
+                                            actions.push(Action::SetClearHistoryOnExit(
+                                                !browser.settings.clear_history_on_exit,
+                                            ));
+                                        }
+                                        ui.add_space(4.0);
+                                        if settings_action_row(
+                                            ui,
+                                            "Очистить историю",
+                                            "",
+                                            "Очистить",
+                                            86.0,
+                                        ) {
+                                            actions.push(Action::ClearHistory);
+                                        }
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 5) || (!query_empty && "профили".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "Профили", |ui| {
+                                        let active = crate::app::active_profile_name();
+                                        let profiles = crate::profiles::list();
+                                        internal_muted(
+                                            ui,
+                                            "Каждый профиль хранит свою историю, закладки, пароли и входы. Переключение открывает новый профиль в отдельном окне.",
+                                        );
+                                        for name in &profiles {
+                                            ui.horizontal(|ui| {
+                                                let label = crate::profiles::display_name(name);
+                                                let marker = if *name == active { " (открыт)" } else { "" };
+                                                ui.label(
+                                                    egui::RichText::new(format!("{label}{marker}"))
+                                                        .font(theme::font(12.5))
+                                                        .color(theme::text()),
+                                                );
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    if *name != active {
+                                                        if text_button(ui, "Удалить", 72.0) && *name != "default" && *name != "guest" {
+                                                            actions.push(Action::DeleteProfile(name.clone()));
+                                                        }
+                                                        if text_button(ui, "Окно", 62.0) {
+                                                            actions.push(Action::OpenProfileWindow(name.clone()));
+                                                        }
+                                                        if text_button(ui, "Сменить", 72.0) {
+                                                            actions.push(Action::SwitchProfile(name.clone()));
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Имя и цвет текущего профиля")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            internal_input(ui, &mut browser.profile_display_input, "Отображаемое имя", 150.0);
+                                            internal_input(ui, &mut browser.profile_color_input, "#4da3ff", 86.0);
+                                            if text_button(ui, "Сохранить", 82.0) {
+                                                let meta = crate::profiles::meta(&active);
+                                                actions.push(Action::SaveProfileMeta {
+                                                    name: active.clone(),
+                                                    display_name: browser.profile_display_input.clone(),
+                                                    color: browser.profile_color_input.clone(),
+                                                    avatar: meta.avatar.clone(),
+                                                });
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Экспорт профиля…", 150.0) {
+                                                actions.push(Action::ExportProfile(active.clone()));
+                                            }
+                                            if text_button(ui, "Импорт профиля…", 150.0) {
+                                                actions.push(Action::ImportProfile {
+                                                    name: browser.profile_import_name.clone(),
+                                                });
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            internal_input(ui, &mut browser.settings_profile_new_name, "Имя нового профиля", 190.0);
+                                            if text_button(ui, "Создать профиль", 140.0)
+                                                && !browser.settings_profile_new_name.trim().is_empty()
+                                            {
+                                                actions.push(Action::CreateProfile(
+                                                    browser.settings_profile_new_name.clone(),
+                                                ));
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Новое окно", 110.0) {
+                                                actions.push(Action::NewWindow);
+                                            }
+                                            if text_button(ui, "Приватное окно", 130.0) {
+                                                actions.push(Action::NewPrivateWindow);
+                                            }
+                                            if text_button(ui, "Окно гостя", 110.0) {
+                                                actions.push(Action::NewGuestWindow);
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Создать приложение из вкладки", 250.0) {
+                                                if let Some(tab) = browser.active_tab() {
+                                                    if let Some(url) = tab.url.as_ref() {
+                                                        if url.scheme() == "http" || url.scheme() == "https" {
+                                                            actions.push(Action::InstallSiteApp {
+                                                                url: url.to_string(),
+                                                                title: tab.title.clone(),
+                                                            });
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 5) || (!query_empty && "резервные копии и перенос".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Резервные копии и перенос", |ui| {
                                         internal_muted(
                                             ui,
@@ -8781,7 +8674,10 @@ fn draw_settings_page(
                                             }
                                         });
                                     });
-                                    ui.add_space(10.0);
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 5) || (!query_empty && "перенос из firefox".contains(query.as_str())) {
+                        any_shown = true;
                                     settings_card(ui, "Перенос из Firefox", |ui| {
                                         ui.label(
                                             egui::RichText::new(
@@ -8809,14 +8705,148 @@ fn draw_settings_page(
                                             .color(theme::text_faint()),
                                         );
                                     });
-                                    ui.add_space(10.0);
-                                }
-                            });
-                        });
-                        ui.add_space(24.0);
-                    });
+                        ui.add_space(12.0);
+                    }
+                    if (query_empty && active == 6) || (!query_empty && "о браузере".contains(query.as_str())) {
+                        any_shown = true;
+                                    settings_card(ui, "О браузере", |ui| {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Waterwolf {} · движок {}",
+                                                crate::VERSION,
+                                                engine_name()
+                                            ))
+                                            .font(theme::font(12.5))
+                                            .color(theme::text_muted()),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(
+                                                format!("Оболочка на Rust + egui. Профиль: {}", profile_hint()),
+                                            )
+                                            .font(theme::font(11.0))
+                                            .color(theme::text_faint()),
+                                        );
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Проверять обновления",
+                                            "Автоматически проверять GitHub Releases раз в сутки",
+                                            browser.settings.update_check_enabled,
+                                        ) {
+                                            actions.push(Action::SetUpdateCheckEnabled(
+                                                !browser.settings.update_check_enabled,
+                                            ));
+                                        }
+                                        if settings_action_row(
+                                            ui,
+                                            "Обновления",
+                                            if browser.update_checking {
+                                                "проверка…"
+                                            } else if browser.update_status.is_empty() {
+                                                "не проверялось"
+                                            } else {
+                                                browser.update_status.as_str()
+                                            },
+                                            "Проверить",
+                                            86.0,
+                                        ) {
+                                            actions.push(Action::CheckUpdates);
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Автоматически скачивать обновления",
+                                            "При наличии новой версии установщик скачивается в папку загрузок",
+                                            browser.settings.auto_update,
+                                        ) {
+                                            actions.push(Action::SetAutoUpdate(!browser.settings.auto_update));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Автоматически устанавливать обновления",
+                                            "Запускать скачанный установщик после проверки SHA-256",
+                                            browser.settings.auto_update_install,
+                                        ) {
+                                            actions.push(Action::SetAutoUpdateInstall(!browser.settings.auto_update_install));
+                                        }
+                                        if settings_toggle_row(
+                                            ui,
+                                            "Проверять контрольную сумму обновлений",
+                                            "Сверять SHA-256 установщика с digest из GitHub Releases",
+                                            browser.settings.update_verify_checksum,
+                                        ) {
+                                            browser.settings.update_verify_checksum = !browser.settings.update_verify_checksum;
+                                            browser.settings.save();
+                                        }
+                                        if let Some(info) = browser.update_info.clone() {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Доступна версия {} — скачайте установщик и запустите его.",
+                                                    info.version
+                                                ))
+                                                .font(theme::font(11.5))
+                                                .color(theme::accent()),
+                                            );
+                                            ui.horizontal(|ui| {
+                                                if text_button(ui, "Скачать установщик", 170.0) {
+                                                    actions.push(Action::DownloadUpdate);
+                                                }
+                                                if text_button(ui, "Открыть релиз", 130.0) {
+                                                    actions.push(Action::OpenReleasePage);
+                                                }
+                                            });
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new("Порт удалённой отладки (0 — выключено, применится после перезапуска)")
+                                                .font(theme::font(11.5))
+                                                .color(theme::text_muted()),
+                                        );
+                                        ui.horizontal(|ui| {
+                                            let edit_w = (ui.available_width() - 96.0).max(100.0);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut browser.settings_remote_debug_input)
+                                                    .font(theme::font(12.5))
+                                                    .text_color(theme::text())
+                                                    .hint_text("9222")
+                                                    .desired_width(edit_w),
+                                            );
+                                            if text_button(ui, "Сохранить", 86.0) {
+                                                let port = browser.settings_remote_debug_input.trim().parse::<u16>().unwrap_or(0);
+                                                actions.push(Action::SetRemoteDebuggingPort(port));
+                                            }
+                                        });
+                                        if !browser.settings_status_extra.is_empty() {
+                                            internal_muted(ui, &browser.settings_status_extra);
+                                        }
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Настройки приложений по умолчанию", 250.0) {
+                                                actions.push(Action::OpenDefaultApps);
+                                            }
+                                        });
+                                        ui.horizontal(|ui| {
+                                            if text_button(ui, "Сделать Waterwolf браузером по умолчанию", 300.0) {
+                                                actions.push(Action::SetDefaultBrowser);
+                                            }
+                                        });
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Cookies и localStorage из Firefox переносятся автоматически; история и закладки — скриптом tools/import-firefox.py",
+                                            )
+                                            .font(theme::font(11.0))
+                                            .color(theme::text_faint()),
+                                        );
+                                    });
+                        ui.add_space(12.0);
+                    }
+                    if !query_empty && !any_shown {
+                        ui.label(
+                            egui::RichText::new("Ничего не найдено. Попробуйте изменить запрос.")
+                                .font(theme::font(12.5))
+                                .color(theme::text_muted()),
+                        );
+                    }
+                    ui.add_space(24.0);
                 });
-            });
+        });
     });
 }
 fn draw_notice(ctx: &egui::Context, browser: &mut Browser) {

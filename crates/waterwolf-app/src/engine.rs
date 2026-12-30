@@ -324,6 +324,7 @@ pub struct Browser {
     pub menu_submenu: Option<String>,
     pub tab_menu_submenu: Option<String>,
     pub settings_tab: usize,
+    pub settings_search: String,
     pub about_open: bool,
     pub content_rect: egui::Rect,
     pub menu_rect: egui::Rect,
@@ -515,6 +516,7 @@ impl Browser {
             menu_submenu: None,
             tab_menu_submenu: None,
             settings_tab: 0,
+            settings_search: String::new(),
             about_open: false,
             content_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)),
             menu_rect: egui::Rect::NOTHING,
@@ -1181,6 +1183,7 @@ pub struct AppCore {
     aux_pages: RefCell<Vec<Rc<Page>>>,
     web_environment: RefCell<Option<crate::webview::Environment>>,
     private_context: RefCell<Option<wry::WebContext>>,
+    private_window: Cell<bool>,
     download_config: Arc<Mutex<crate::webview::DownloadConfig>>,
 }
 
@@ -1210,7 +1213,10 @@ impl AppCore {
     pub fn new(egui_ctx: egui::Context) -> Rc<Self> {
         crate::adblock::reload_rules();
         #[cfg(target_os = "windows")]
-        let _ = std::fs::remove_dir_all(profile_dir().join("WebView2-Private"));
+        {
+            let _ = std::fs::remove_dir_all(profile_dir().join("WebView2-Private"));
+            let _ = std::fs::remove_dir_all(crate::app::private_profile_dir());
+        }
         let mut browser = Browser::new(egui_ctx.clone());
         if !crate::adblock::updated_list_is_current() && browser.settings.last_filter_update != 0 {
             browser.settings.last_filter_update = 0;
@@ -1277,8 +1283,17 @@ impl AppCore {
             aux_pages: RefCell::new(Vec::new()),
             web_environment: RefCell::new(None),
             private_context: RefCell::new(None),
+            private_window: Cell::new(false),
             download_config,
         })
+    }
+
+    pub fn set_private_window(&self, value: bool) {
+        self.private_window.set(value);
+    }
+
+    pub fn is_private_window(&self) -> bool {
+        self.private_window.get()
     }
 
     pub fn set_window(&self, window: Arc<winit::window::Window>) {
@@ -3090,6 +3105,9 @@ impl AppCore {
     // ── Tabs ──────────────────────────────────────────────────────────────
 
     pub fn new_tab(self: &Rc<Self>) -> u64 {
+        if self.private_window.get() {
+            return self.new_private_tab();
+        }
         let id = {
             let mut browser = self.browser.borrow_mut();
             let id = browser.next_id;
@@ -3398,6 +3416,9 @@ impl AppCore {
     }
 
     pub fn save_session(&self) {
+        if self.private_window.get() {
+            return;
+        }
         let browser = self.browser.borrow();
         let mut tabs: Vec<SessionTab> = Vec::new();
         let mut active = 0usize;
@@ -3629,7 +3650,7 @@ impl AppCore {
             .is_some_and(|tab| tab.private);
         let page_result = if is_private {
             if self.private_context.borrow().is_none() {
-                let dir = profile_dir().join("WebView2-Private");
+                let dir = crate::app::private_profile_dir();
                 *self.private_context.borrow_mut() = Some(wry::WebContext::new(Some(dir)));
             }
             let mut context = self.private_context.borrow_mut();
@@ -4738,7 +4759,7 @@ impl AppCore {
                 self.new_tab();
             },
             Action::NewPrivateTab => {
-                self.new_private_tab();
+                crate::app::launch_new_window(&[], true, None, None, false);
             },
             Action::CloseTab(id) => {
                 let dirty = self.browser.borrow().tabs.iter().any(|tab| tab.id == id && tab.dirty);

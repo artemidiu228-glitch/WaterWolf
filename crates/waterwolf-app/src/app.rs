@@ -53,6 +53,10 @@ pub fn profile_dir() -> PathBuf {
     base_profile_dir()
 }
 
+pub fn private_profile_dir() -> PathBuf {
+    profile_dir().join(format!("WebView2-Private-{}", std::process::id()))
+}
+
 pub fn active_profile_name() -> String {
     PROFILE_NAME.get().cloned().unwrap_or_else(|| "default".to_owned())
 }
@@ -446,6 +450,7 @@ impl App {
         };
         self.initialized = true;
         self.core.set_window(window.clone());
+        self.core.set_private_window(self.private_start);
         self.core.resume_interrupted_downloads();
         if let Some(monitor) = self.monitor.and_then(|index| nth_monitor(&window, index)) {
             let size = window.outer_size();
@@ -978,6 +983,7 @@ impl eframe::App for App {
         self.core.save_session();
         self.core.unregister_window();
         #[cfg(target_os = "windows")]
+        let _ = std::fs::remove_dir_all(crate::app::private_profile_dir());
         let _ = std::fs::remove_dir_all(crate::app::profile_dir().join("WebView2-Private"));
         if crate::app::is_guest() {
             let dir = crate::app::profile_dir();

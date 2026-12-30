@@ -147,8 +147,8 @@ pub struct StartIcons {
     host_fetches: usize,
     wallpaper: Option<egui::TextureHandle>,
     wallpaper_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
-    private_wallpapers: HashMap<usize, egui::TextureHandle>,
-    private_rx: HashMap<usize, std::sync::mpsc::Receiver<egui::ColorImage>>,
+    private_wallpaper: Option<egui::TextureHandle>,
+    private_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
     custom_wallpaper: Option<(String, egui::TextureHandle)>,
     custom_rx: Option<(String, std::sync::mpsc::Receiver<Option<egui::ColorImage>>)>,
     custom_failed: Option<String>,
@@ -165,8 +165,8 @@ impl StartIcons {
             host_fetches: 0,
             wallpaper: None,
             wallpaper_rx: None,
-            private_wallpapers: HashMap::new(),
-            private_rx: HashMap::new(),
+            private_wallpaper: None,
+            private_rx: None,
             custom_wallpaper: None,
             custom_rx: None,
             custom_failed: None,
@@ -267,33 +267,31 @@ impl StartIcons {
         None
     }
 
-    /// One of the secret private-window wallpapers. Loaded lazily on a
-    /// background thread and cached per variant.
-    pub fn private_wallpaper(&mut self, ctx: &egui::Context, variant: usize) -> Option<egui::TextureHandle> {
-        let variant = variant % PRIVATE_WALLPAPERS.len();
-        if let Some(texture) = self.private_wallpapers.get(&variant) {
+    /// Secret private-window wallpaper (mask made of text on black).
+    pub fn private_wallpaper(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if let Some(texture) = &self.private_wallpaper {
             return Some(texture.clone());
         }
-        if let Some(rx) = self.private_rx.get(&variant) {
+        if let Some(rx) = &self.private_rx {
             if let Ok(image) = rx.try_recv() {
                 let texture = ctx.load_texture(
-                    format!("start-wallpaper-private-{variant}"),
+                    "start-wallpaper-private",
                     image,
                     egui::TextureOptions::LINEAR,
                 );
-                self.private_rx.remove(&variant);
-                self.private_wallpapers.insert(variant, texture.clone());
+                self.private_wallpaper = Some(texture.clone());
+                self.private_rx = None;
                 return Some(texture);
             }
             return None;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        self.private_rx.insert(variant, rx);
+        self.private_rx = Some(rx);
         let wake = self.wake.clone();
         let _ = std::thread::Builder::new()
             .name("private-wallpaper-decode".into())
             .spawn(move || {
-                if let Some(image) = decode_private_wallpaper(variant) {
+                if let Some(image) = decode_private_wallpaper() {
                     let _ = tx.send(image);
                     wake.request_repaint();
                 }
@@ -423,11 +421,7 @@ pub fn decode_icon(bytes: &[u8]) -> Option<egui::ColorImage> {
 }
 
 const WALLPAPER_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/wolves.jpg");
-const PRIVATE_WALLPAPERS: [&[u8]; 3] = [
-    include_bytes!("../../../assets/wallpaper/private-1.jpg"),
-    include_bytes!("../../../assets/wallpaper/private-2.jpg"),
-    include_bytes!("../../../assets/wallpaper/private-3.jpg"),
-];
+const PRIVATE_WALLPAPER_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/private.jpg");
 
 fn decode_jpeg_wallpaper(bytes: &[u8]) -> Option<egui::ColorImage> {
     let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg)
@@ -444,8 +438,8 @@ fn decode_wallpaper() -> Option<egui::ColorImage> {
     decode_jpeg_wallpaper(WALLPAPER_JPEG)
 }
 
-fn decode_private_wallpaper(variant: usize) -> Option<egui::ColorImage> {
-    decode_jpeg_wallpaper(PRIVATE_WALLPAPERS[variant % PRIVATE_WALLPAPERS.len()])
+fn decode_private_wallpaper() -> Option<egui::ColorImage> {
+    decode_jpeg_wallpaper(PRIVATE_WALLPAPER_JPEG)
 }
 
 fn encode_png(image: &image::RgbaImage) -> Option<Vec<u8>> {

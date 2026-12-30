@@ -86,7 +86,7 @@ pub struct MonitorScale {
 
 pub const SHORTCUT_ACTIONS: [(&str, &str, &str); 16] = [
     ("new-tab", "Новая вкладка", "Ctrl+T"),
-    ("new-private", "Приватная вкладка", "Ctrl+Shift+P"),
+    ("new-private", "Приватное окно", "Ctrl+Shift+P"),
     ("close-tab", "Закрыть вкладку", "Ctrl+W"),
     ("restore-tab", "Вернуть вкладку", "Ctrl+Shift+T"),
     ("next-tab", "Следующая вкладка", "Ctrl+Tab"),
