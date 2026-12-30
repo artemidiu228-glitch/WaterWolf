@@ -125,7 +125,7 @@ pub fn draw(ui: &mut Ui, core: &Rc<AppCore>, actions: &mut Vec<Action>) {
     let header_h = if app_mode {
         32.0
     } else if vertical_tabs {
-        theme::VERTICAL_HEADER_H
+        theme::TOOLBAR_H
     } else {
         theme::CHROME_H
     };
@@ -827,9 +827,9 @@ fn draw_window_controls(
     );
 }
 
-/// Unified single-row header for vertical tabs: sidebar header, navigation
-/// buttons, omnibox, volume, Waterwolf menu and window controls all share one
-/// row so no empty second title bar is left above the page.
+/// Full-width top toolbar for vertical tabs: navigation, omnibox, profile,
+/// volume, Waterwolf menu and window controls sit in the header row; the tab
+/// sidebar starts below it like Firefox vertical tabs.
 fn draw_vertical_chrome(
     ui: &mut Ui,
     ctx: &egui::Context,
@@ -840,15 +840,12 @@ fn draw_vertical_chrome(
     let painter = ui.painter().clone();
     let top = window_rect.top();
     let width = window_rect.width();
-    let header_h = theme::VERTICAL_HEADER_H;
+    let header_h = theme::TOOLBAR_H;
     let sidebar_w = theme::VERTICAL_TABS_W;
     let controls_w = WIN_BTN_W * 3.0;
 
-    let main_header = Rect::from_min_size(
-        pos2(sidebar_w, top),
-        vec2((width - sidebar_w).max(0.0), header_h),
-    );
-    painter.rect_filled(main_header, 0.0, theme::bg_toolbar());
+    let top_bar = Rect::from_min_size(pos2(0.0, top), vec2(width, header_h));
+    painter.rect_filled(top_bar, 0.0, theme::bg_toolbar());
 
     let drag_rect = Rect::from_min_size(pos2(0.0, top), vec2(width, header_h));
     let drag_resp = ui.interact(
@@ -863,30 +860,30 @@ fn draw_vertical_chrome(
         actions.push(Action::ToggleMaximize);
     }
 
-    draw_vertical_tabs(ui, ctx, browser, actions, window_rect);
     draw_toolbar(
         ui,
         ctx,
         browser,
         actions,
-        sidebar_w,
-        (width - sidebar_w - controls_w).max(160.0),
+        0.0,
+        (width - controls_w).max(160.0),
         top,
         header_h,
     );
     draw_window_controls(ui, &painter, ctx, actions, width, top, header_h);
+    draw_vertical_tabs(ui, ctx, browser, actions, window_rect);
 
     painter.line_segment(
         [
-            pos2(sidebar_w - 0.5, top + header_h),
-            pos2(sidebar_w - 0.5, window_rect.bottom()),
+            pos2(0.0, top + header_h - 0.5),
+            pos2(width, top + header_h - 0.5),
         ],
         Stroke::new(1.0, theme::border_subtle()),
     );
     painter.line_segment(
         [
-            pos2(sidebar_w, top + header_h - 0.5),
-            pos2(width, top + header_h - 0.5),
+            pos2(sidebar_w - 0.5, top + header_h),
+            pos2(sidebar_w - 0.5, window_rect.bottom()),
         ],
         Stroke::new(1.0, theme::border_subtle()),
     );
@@ -902,7 +899,7 @@ fn draw_vertical_tabs(
 ) {
     let painter = ui.painter().clone();
     let sidebar = Rect::from_min_max(
-        pos2(window_rect.left(), window_rect.top()),
+        pos2(window_rect.left(), window_rect.top() + theme::TOOLBAR_H),
         pos2(
             window_rect.left() + theme::VERTICAL_TABS_W,
             window_rect.bottom(),
@@ -910,7 +907,7 @@ fn draw_vertical_tabs(
     );
     painter.rect_filled(sidebar, 0.0, theme::bg_toolbar());
     let list_rect = Rect::from_min_max(
-        pos2(sidebar.left() + 4.0, sidebar.top() + 6.0),
+        pos2(sidebar.left() + 4.0, sidebar.top() + 10.0),
         pos2(sidebar.right() - 4.0, sidebar.bottom() - 4.0),
     );
     let row_h = 28.0;
