@@ -13,11 +13,17 @@ cp packaging/macos/Info.plist "$APP/Contents/Info.plist"
 
 if [ "${WATERWOLF_UNIVERSAL:-0}" = "1" ]; then
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 || true
-  cargo build --release -p waterwolf-app --target aarch64-apple-darwin
-  cargo build --release -p waterwolf-app --target x86_64-apple-darwin
+  HOST_ARCH="$(uname -m)"
+  if [ "$HOST_ARCH" = "arm64" ]; then
+    CROSS_TARGET="x86_64-apple-darwin"
+  else
+    CROSS_TARGET="aarch64-apple-darwin"
+  fi
+  cargo build --release -p waterwolf-app
+  cargo build --release -p waterwolf-app --target "$CROSS_TARGET"
   lipo -create \
-    "target/aarch64-apple-darwin/release/waterwolf" \
-    "target/x86_64-apple-darwin/release/waterwolf" \
+    "target/release/waterwolf" \
+    "target/$CROSS_TARGET/release/waterwolf" \
     -output "$APP/Contents/MacOS/waterwolf"
   ARCH="universal"
 else

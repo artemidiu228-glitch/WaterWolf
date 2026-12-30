@@ -10,7 +10,7 @@ edition = "2024"
 # Shell: eframe/wgpu renders the Waterwolf chrome above native WebView2 pages.
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "default_fonts", "links", "clipboard"] }
 egui-wgpu = { version = "0.38.1", features = ["windows-present-above-child-windows"] }
-wry = "0.57.1"
+wry = { version = "0.57.1", features = ["devtools"] }
 webview2-com = "0.39.1"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
