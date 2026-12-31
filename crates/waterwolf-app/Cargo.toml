@@ -2,6 +2,7 @@
 name = "waterwolf-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Waterwolf — personal Firefox-like browser built on WebView2 (Chromium)"
 
 [[bin]]
