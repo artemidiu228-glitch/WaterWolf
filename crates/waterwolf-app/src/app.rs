@@ -363,7 +363,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options,
         viewport: egui::ViewportBuilder::default()
-            .with_title("Waterwolf")
+            .with_title("Waterwolf Sonnet")
             .with_decorations(false)
             .with_inner_size([1600.0, 1000.0])
             .with_min_inner_size([800.0, 560.0])
@@ -376,7 +376,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let result = eframe::run_native(
-        "Waterwolf",
+        "Waterwolf Sonnet",
         options,
         Box::new(move |cc| {
             let loaded_settings = crate::settings::Settings::load();

@@ -382,6 +382,12 @@ pub struct Browser {
     pub notice: String,
     pub notice_until: Option<Instant>,
     pub app_mode: bool,
+    pub sidebar_visible: bool,
+    pub downloads_popover: bool,
+    pub site_info_open: bool,
+    pub wallpaper_menu_open: bool,
+    pub quick_link_menu: Option<(usize, egui::Pos2)>,
+    pub quick_link_edit: Option<(Option<usize>, String, String)>,
     pub permissions: crate::permissions::PermissionStore,
     pub pending_permission: Option<PendingPermissionPrompt>,
     pub confirm_close_tab: Option<u64>,
@@ -574,6 +580,12 @@ impl Browser {
             notice: String::new(),
             notice_until: None,
             app_mode: crate::app::is_app_mode(),
+            sidebar_visible: true,
+            downloads_popover: false,
+            site_info_open: false,
+            wallpaper_menu_open: false,
+            quick_link_menu: None,
+            quick_link_edit: None,
             permissions: crate::permissions::PermissionStore::load(),
             pending_permission: None,
             confirm_close_tab: None,
@@ -1093,6 +1105,7 @@ pub enum Action {
     },
     ReopenClosedWindowIndex(usize),
     OpenProfileWindow(String),
+    OpenProfileMenu,
     SaveProfileMeta {
         name: String,
         display_name: String,
@@ -5425,6 +5438,13 @@ impl AppCore {
                 } else {
                     self.enter_fullscreen();
                 }
+            },
+            Action::OpenProfileMenu => {
+                let mut browser = self.browser.borrow_mut();
+                browser.profile_menu_open = true;
+                browser.menu_open = false;
+                browser.site_info_open = false;
+                browser.downloads_popover = false;
             },
             Action::NewWindow => {
                 crate::app::launch_new_window(&[], false, None, None, false);

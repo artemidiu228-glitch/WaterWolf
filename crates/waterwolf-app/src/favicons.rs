@@ -97,10 +97,10 @@ fn known_color(host: &str) -> Option<[u8; 3]> {
 /// Tiles shown on the start page when the profile has no `quick_links.json`.
 pub fn default_quick_links() -> Vec<QuickLink> {
     [
-        ("Wikipedia", "https://ru.wikipedia.org/"),
+        ("Википедия", "https://ru.wikipedia.org/"),
         ("YouTube", "https://www.youtube.com/"),
         ("GitHub", "https://github.com/"),
-        ("Habr", "https://habr.com/ru/"),
+        ("Хабр", "https://habr.com/ru/"),
         ("Reddit", "https://www.reddit.com/"),
         ("DuckDuckGo", "https://duckduckgo.com/"),
     ]
@@ -145,10 +145,9 @@ pub struct StartIcons {
     host_textures: HashMap<String, egui::TextureHandle>,
     host_requested: HashSet<String>,
     host_fetches: usize,
-    wallpaper: Option<egui::TextureHandle>,
-    wallpaper_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
-    private_wallpaper: Option<egui::TextureHandle>,
-    private_rx: Option<std::sync::mpsc::Receiver<egui::ColorImage>>,
+    wallpapers: HashMap<String, egui::TextureHandle>,
+    wallpaper_rx: HashMap<String, std::sync::mpsc::Receiver<egui::ColorImage>>,
+    wallpaper_failed: HashSet<String>,
     custom_wallpaper: Option<(String, egui::TextureHandle)>,
     custom_rx: Option<(String, std::sync::mpsc::Receiver<Option<egui::ColorImage>>)>,
     custom_failed: Option<String>,
@@ -163,10 +162,9 @@ impl StartIcons {
             host_textures: HashMap::new(),
             host_requested: HashSet::new(),
             host_fetches: 0,
-            wallpaper: None,
-            wallpaper_rx: None,
-            private_wallpaper: None,
-            private_rx: None,
+            wallpapers: HashMap::new(),
+            wallpaper_rx: HashMap::new(),
+            wallpaper_failed: HashSet::new(),
             custom_wallpaper: None,
             custom_rx: None,
             custom_failed: None,
@@ -237,29 +235,54 @@ impl StartIcons {
         None
     }
 
-    /// Faint painting behind the start page. Decoded on a background thread so
-    /// the first frame is not delayed; returns `None` until it is ready.
-    pub fn wallpaper(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        if let Some(texture) = &self.wallpaper {
+    /// Built-in painting behind the start page. Decoded on a background thread
+    /// so the first frame is not delayed; returns `None` until it is ready.
+    pub fn builtin_wallpaper(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+    ) -> Option<egui::TextureHandle> {
+        let key = match name {
+            "moon" => "moon",
+            "steppe" => "steppe",
+            "private" => "private",
+            "none" => return None,
+            _ => "lone",
+        };
+        if let Some(texture) = self.wallpapers.get(key) {
             return Some(texture.clone());
         }
-        if let Some(rx) = &self.wallpaper_rx {
-            if let Ok(image) = rx.try_recv() {
-                let texture =
-                    ctx.load_texture("start-wallpaper", image, egui::TextureOptions::LINEAR);
-                self.wallpaper = Some(texture.clone());
-                self.wallpaper_rx = None;
-                return Some(texture);
-            }
+        if self.wallpaper_failed.contains(key) {
             return None;
         }
+        if let Some(rx) = self.wallpaper_rx.get(key) {
+            match rx.try_recv() {
+                Ok(image) => {
+                    let texture = ctx.load_texture(
+                        format!("start-wallpaper-{key}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.wallpapers.insert(key.to_owned(), texture.clone());
+                    self.wallpaper_rx.remove(key);
+                    return Some(texture);
+                },
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.wallpaper_failed.insert(key.to_owned());
+                    self.wallpaper_rx.remove(key);
+                    return None;
+                },
+            }
+        }
         let (tx, rx) = std::sync::mpsc::channel();
-        self.wallpaper_rx = Some(rx);
+        self.wallpaper_rx.insert(key.to_owned(), rx);
         let wake = self.wake.clone();
+        let key_owned = key.to_owned();
         let _ = std::thread::Builder::new()
-            .name("wallpaper-decode".into())
+            .name(format!("wallpaper-{key}"))
             .spawn(move || {
-                if let Some(image) = decode_wallpaper() {
+                if let Some(image) = decode_builtin_wallpaper(&key_owned) {
                     let _ = tx.send(image);
                     wake.request_repaint();
                 }
@@ -267,36 +290,14 @@ impl StartIcons {
         None
     }
 
-    /// Secret private-window wallpaper (mask made of text on black).
+    /// Default painting behind the start page.
+    pub fn wallpaper(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        self.builtin_wallpaper(ctx, "lone")
+    }
+
+    /// Violet painting behind private windows.
     pub fn private_wallpaper(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        if let Some(texture) = &self.private_wallpaper {
-            return Some(texture.clone());
-        }
-        if let Some(rx) = &self.private_rx {
-            if let Ok(image) = rx.try_recv() {
-                let texture = ctx.load_texture(
-                    "start-wallpaper-private",
-                    image,
-                    egui::TextureOptions::LINEAR,
-                );
-                self.private_wallpaper = Some(texture.clone());
-                self.private_rx = None;
-                return Some(texture);
-            }
-            return None;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.private_rx = Some(rx);
-        let wake = self.wake.clone();
-        let _ = std::thread::Builder::new()
-            .name("private-wallpaper-decode".into())
-            .spawn(move || {
-                if let Some(image) = decode_private_wallpaper() {
-                    let _ = tx.send(image);
-                    wake.request_repaint();
-                }
-            });
-        None
+        self.builtin_wallpaper(ctx, "private")
     }
 
     /// Texture of a quick link icon: from memory, from the disk cache, or
@@ -420,7 +421,9 @@ pub fn decode_icon(bytes: &[u8]) -> Option<egui::ColorImage> {
     ))
 }
 
-const WALLPAPER_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/wolves.jpg");
+const WALLPAPER_LONE_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/lone.jpg");
+const WALLPAPER_MOON_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/moon.jpg");
+const WALLPAPER_STEPPE_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/steppe.jpg");
 const PRIVATE_WALLPAPER_JPEG: &[u8] = include_bytes!("../../../assets/wallpaper/private.jpg");
 
 fn decode_jpeg_wallpaper(bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -434,12 +437,13 @@ fn decode_jpeg_wallpaper(bytes: &[u8]) -> Option<egui::ColorImage> {
     ))
 }
 
-fn decode_wallpaper() -> Option<egui::ColorImage> {
-    decode_jpeg_wallpaper(WALLPAPER_JPEG)
-}
-
-fn decode_private_wallpaper() -> Option<egui::ColorImage> {
-    decode_jpeg_wallpaper(PRIVATE_WALLPAPER_JPEG)
+fn decode_builtin_wallpaper(name: &str) -> Option<egui::ColorImage> {
+    match name {
+        "moon" => decode_jpeg_wallpaper(WALLPAPER_MOON_JPEG),
+        "steppe" => decode_jpeg_wallpaper(WALLPAPER_STEPPE_JPEG),
+        "private" => decode_jpeg_wallpaper(PRIVATE_WALLPAPER_JPEG),
+        _ => decode_jpeg_wallpaper(WALLPAPER_LONE_JPEG),
+    }
 }
 
 fn encode_png(image: &image::RgbaImage) -> Option<Vec<u8>> {
